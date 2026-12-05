@@ -19,7 +19,7 @@ import type { AppLanguage, KnowledgeChunk, RetrievedChunk } from "./server/rag/t
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 const GEMINI_MODEL = "gemini-3.1-flash-lite";
 const GEMINI_FALLBACK_MODEL = "gemini-4-hydrogen";
 const modelCooldownUntil = new Map<string, number>();
