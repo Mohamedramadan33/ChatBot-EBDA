@@ -1,0 +1,39 @@
+# Mirrors this repository to the Hugging Face Space that runs app.py.
+#
+# The original copy of this workflow lived in `github/workflows/` (missing the
+# leading dot), so GitHub Actions never picked it up and the Space stayed empty.
+#
+# Requirements on the Space side:
+#   - a Space named chatbot-ebda owned by the account in the URL below
+#   - repository secret HF_TOKEN: a Hugging Face *write* token
+#   - the Space must be created before this runs (the push will not create it)
+#
+# If you do not want an automatic mirror, delete this file - nothing else uses it.
+
+name: Sync to Hugging Face
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: hf-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN secret is not set - skipping the Space sync."
+            exit 0
+          fi
+          git push --force "https://mohamed-ramadan11:$HF_TOKEN@huggingface.co/spaces/mohamed-ramadan11/chatbot-ebda" HEAD:main
