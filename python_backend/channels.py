@@ -58,39 +58,82 @@ def verify_meta_webhook(
     raise HTTPException(status_code=403, detail="Webhook verification token mismatch.")
 
 
-def parse_whatsapp_inbound(payload: dict[str, Any]) -> list[dict[str, str]]:
-    """Extract sender phone and message/button/list text from WhatsApp Business Cloud API webhook event."""
-    extracted: list[dict[str, str]] = []
+def parse_whatsapp_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract one event per inbound WhatsApp message.
+
+    Every event carries `kind`, which is what the webhook handler dispatches on:
+
+    * ``text``     - typed text, a reply button or a list selection (`text` is set)
+    * ``image``    - a photo, with `media_id` or inline `media_b64` plus `mime_type`,
+                     and the caption in `text` when the farmer wrote one
+    * ``audio``    - a voice note, same media fields, to be transcribed
+    * ``location`` - a shared pin, with `latitude`, `longitude` and `location_label`
+
+    Delivery/read receipts and unsupported message types produce no event, so a status
+    callback never triggers an answer.
+    """
+    extracted: list[dict[str, Any]] = []
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
+            if value.get("statuses") and not value.get("messages"):
+                continue
             contacts = value.get("contacts", [])
             profile_name = contacts[0].get("profile", {}).get("name", "Grower") if contacts else "Grower"
             for msg in value.get("messages", []):
                 sender = msg.get("from", "unknown")
                 msg_type = msg.get("type", "")
-                text = ""
+                event: dict[str, Any] = {
+                    "session_id": f"whatsapp:{sender}",
+                    "external_user_id": sender,
+                    "profile_name": profile_name,
+                    "message_id": msg.get("id", ""),
+                    "text": "",
+                    "kind": "text",
+                }
                 if msg_type == "text":
-                    text = msg.get("text", {}).get("body", "").strip()
+                    event["text"] = msg.get("text", {}).get("body", "").strip()
                 elif msg_type == "interactive":
                     inter = msg.get("interactive", {})
-                    text = (
+                    event["text"] = (
                         inter.get("button_reply", {}).get("id")
                         or inter.get("button_reply", {}).get("title")
                         or inter.get("list_reply", {}).get("id")
                         or inter.get("list_reply", {}).get("title")
                         or ""
                     ).strip()
-                if text:
-                    extracted.append(
-                        {
-                            "session_id": f"whatsapp:{sender}",
-                            "external_user_id": sender,
-                            "profile_name": profile_name,
-                            "message_id": msg.get("id", ""),
-                            "text": text,
-                        }
+                elif msg_type == "button":
+                    button = msg.get("button", {})
+                    event["text"] = (button.get("payload") or button.get("text") or "").strip()
+                elif msg_type == "location":
+                    location = msg.get("location", {})
+                    if location.get("latitude") is None or location.get("longitude") is None:
+                        continue
+                    event["kind"] = "location"
+                    event["latitude"] = float(location["latitude"])
+                    event["longitude"] = float(location["longitude"])
+                    event["location_label"] = str(
+                        location.get("name") or location.get("address") or "موقع المزرعة"
                     )
+                elif msg_type in ("image", "audio"):
+                    media = msg.get(msg_type, {}) or {}
+                    event["kind"] = msg_type
+                    event["mime_type"] = str(
+                        media.get("mime_type") or ("image/jpeg" if msg_type == "image" else "audio/ogg")
+                    )
+                    if msg_type == "image":
+                        event["text"] = (media.get("caption") or "").strip()
+                    if media.get("base64"):
+                        event["media_b64"] = str(media["base64"])
+                    elif media.get("id"):
+                        event["media_id"] = str(media["id"])
+                    else:
+                        continue
+                else:
+                    continue
+                if event["kind"] == "text" and not event["text"]:
+                    continue
+                extracted.append(event)
     return extracted
 
 
@@ -176,9 +219,13 @@ async def dispatch_whatsapp_reply(
         return {"dispatched": resp.is_success, "status_code": resp.status_code, "graph_payload": outbound_body}
 
 
-def parse_messenger_inbound(payload: dict[str, Any]) -> list[dict[str, str]]:
-    """Extract sender PSID and message/quick_reply text from Facebook Messenger webhook event."""
-    extracted: list[dict[str, str]] = []
+def parse_messenger_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract one event per inbound Messenger message.
+
+    Same `kind` vocabulary as WhatsApp, except Messenger sends attachment URLs instead of
+    media ids, so an image or voice note carries `media_url`.
+    """
+    extracted: list[dict[str, Any]] = []
     for entry in payload.get("entry", []):
         for event in entry.get("messaging", []):
             sender_psid = event.get("sender", {}).get("id", "unknown")
@@ -186,21 +233,51 @@ def parse_messenger_inbound(payload: dict[str, Any]) -> list[dict[str, str]]:
             postback = event.get("postback", {})
             if message and message.get("is_echo"):
                 continue
+            if not message and not postback:
+                continue
             text = (
                 (message.get("quick_reply") or {}).get("payload")
                 or postback.get("payload")
                 or message.get("text")
                 or ""
             ).strip()
-            if text:
-                extracted.append(
-                    {
-                        "session_id": f"messenger:{sender_psid}",
-                        "external_user_id": sender_psid,
-                        "message_id": message.get("mid", ""),
-                        "text": text,
-                    }
-                )
+            message_id = message.get("mid", "")
+            if not message_id and postback and event.get("timestamp"):
+                message_id = f"pb:{sender_psid}:{event.get('timestamp')}"
+            parsed: dict[str, Any] = {
+                "session_id": f"messenger:{sender_psid}",
+                "external_user_id": sender_psid,
+                "profile_name": f"عضو ماسنجر ({sender_psid[-4:]})",
+                "message_id": message_id,
+                "text": text,
+                "kind": "text",
+            }
+            for attachment in message.get("attachments") or []:
+                attachment_type = attachment.get("type")
+                payload_obj = attachment.get("payload") or {}
+                if attachment_type == "image" and parsed["kind"] == "text":
+                    parsed["kind"] = "image"
+                    parsed["mime_type"] = str(payload_obj.get("mime_type") or "image/jpeg")
+                    if payload_obj.get("base64"):
+                        parsed["media_b64"] = str(payload_obj["base64"])
+                    elif payload_obj.get("url"):
+                        parsed["media_url"] = str(payload_obj["url"])
+                elif attachment_type == "location" and parsed["kind"] == "text":
+                    coordinates = payload_obj.get("coordinates") or {}
+                    if coordinates.get("lat") is None or coordinates.get("lon") is None:
+                        continue
+                    parsed["kind"] = "location"
+                    parsed["latitude"] = float(coordinates["lat"])
+                    parsed["longitude"] = float(coordinates["lon"])
+                    parsed["location_label"] = str(attachment.get("title") or "موقع المزرعة")
+                elif attachment_type == "audio" and not parsed["text"] and parsed["kind"] == "text":
+                    if payload_obj.get("url"):
+                        parsed["kind"] = "audio"
+                        parsed["media_url"] = str(payload_obj["url"])
+                        parsed["mime_type"] = str(payload_obj.get("mime_type") or "audio/ogg")
+            if parsed["kind"] == "text" and not parsed["text"]:
+                continue
+            extracted.append(parsed)
     return extracted
 
 

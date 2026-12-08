@@ -1,0 +1,104 @@
+"""Inbound media for the messaging channels.
+
+The WhatsApp Cloud API never sends the file itself: it sends a media id that has to be
+exchanged for a short-lived URL, and that URL still needs the access token. Messenger
+sends a plain attachment URL instead. Voice notes arrive as audio that has to be
+transcribed before the advisor can read it.
+
+This module is the single place those steps live, so a leaf photo or a voice note is
+handled the same way whichever entry point receives it.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import httpx
+
+from .config import settings
+
+logger = logging.getLogger("agripulse")
+
+GRAPH_MEDIA_URL = "https://graph.facebook.com/v21.0/{media_id}"
+
+TRANSCRIBE_PROMPT = (
+    "فرّغ هذه الرسالة الصوتية باللغة العربية أو اللهجة المصرية بدقة كما نطقها المزارع، "
+    "واكتب النص فقط."
+)
+
+
+async def download_whatsapp_media(media_id: str) -> tuple[bytes | None, str]:
+    """Exchange a WhatsApp media id for its bytes. Returns (bytes, mime); never raises."""
+    if not settings.whatsapp_access_token or not media_id:
+        return None, "image/jpeg"
+    headers = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            meta_response = await client.get(GRAPH_MEDIA_URL.format(media_id=media_id), headers=headers)
+            meta_response.raise_for_status()
+            info = meta_response.json()
+            media_url = info.get("url")
+            mime = info.get("mime_type") or "image/jpeg"
+            if not media_url:
+                return None, mime
+            binary_response = await client.get(media_url, headers=headers)
+            binary_response.raise_for_status()
+            return binary_response.content, mime
+    except Exception as exc:
+        logger.warning("WhatsApp media download failed (%s): %s", media_id, exc)
+        return None, "image/jpeg"
+
+
+async def download_url_bytes(url: str) -> tuple[bytes | None, str]:
+    """Fetch an attachment URL (Messenger sends these). Returns (bytes, content type)."""
+    if not url:
+        return None, "image/jpeg"
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+            return response.content, content_type or "image/jpeg"
+    except Exception as exc:
+        logger.warning("URL media download failed: %s", exc)
+        return None, "image/jpeg"
+
+
+def _build_client():
+    """A Gemini client for transcription, or None when no key is configured."""
+    if not settings.has_gemini():
+        return None
+    try:
+        from google import genai
+
+        return genai.Client(api_key=settings.gemini_api_key)
+    except Exception as exc:  # pragma: no cover - depends on SDK internals
+        logger.error("Could not initialise the Gemini client for transcription: %s", exc)
+        return None
+
+
+async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", client=None) -> str:
+    """Transcribe a voice note to text. Empty string when there is no key or no audio."""
+    if not audio_bytes:
+        return ""
+    client = client or _build_client()
+    if client is None:
+        logger.info("No GEMINI_API_KEY: a voice note cannot be transcribed.")
+        return ""
+
+    def _sync_call() -> str:
+        from google.genai import types
+
+        clean_mime = (mime_type or "audio/ogg").split(";")[0].strip() or "audio/ogg"
+        part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
+        response = client.models.generate_content(
+            model=settings.generation_model,
+            contents=[types.Content(role="user", parts=[part, types.Part.from_text(text=TRANSCRIBE_PROMPT)])],
+        )
+        return (response.text or "").strip()
+
+    try:
+        return await asyncio.to_thread(_sync_call)
+    except Exception as exc:
+        logger.warning("Audio transcription failed: %s", exc)
+        return ""
