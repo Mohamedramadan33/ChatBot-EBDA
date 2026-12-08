@@ -100,7 +100,7 @@ async def run_rag_advisor_turn(
         session = store.update_farm_context(session_id, context_patch)
 
     prior_history = store.get_genai_history(session_id, max_turns=8)
-    retrieved_chunks = rag_pipeline.retrieve(user_message, top_k=5)
+    retrieved_chunks = rag_pipeline.retrieve(user_message, top_k=6)
 
     augmented_prompt = build_rag_augmented_prompt(
         user_query=user_message,
@@ -143,6 +143,16 @@ async def run_rag_advisor_turn(
                 raise
     if not answer_text and last_exc:
         raise last_exc
+
+    video_chunks = [c for c in retrieved_chunks if c.get("video_url")][:2]
+    if video_chunks and "youtu" not in answer_text.lower():
+        vid_lines = []
+        for vc in video_chunks:
+            vtitle = vc.get("video_title") or vc.get("section") or "فيديو إرشادي"
+            vdur = f" ({vc['video_duration']})" if vc.get("video_duration") else ""
+            vid_lines.append(f"- 🎬 [{vtitle}]({vc['video_url']}){vdur}")
+        answer_text = answer_text.rstrip() + "\n\n🎥 **فيديوهات إرشادية من قناة الجمعية (EBDA):**\n" + "\n".join(vid_lines)
+
     answer_text = format_message_for_channel(answer_text, channel=channel)
     latency_ms = int((time.perf_counter() - t0) * 1000)
 

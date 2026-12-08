@@ -336,7 +336,8 @@ def format_message_for_channel(raw_text: str, channel: str = "widget") -> str:
         return trimmed
 
     if channel == "whatsapp":
-        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", trimmed)
+        wa = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
+        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", wa)
         wa = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"*\1*", wa, flags=re.MULTILINE)
         wa = re.sub(r"^[ \t]*[-*][ \t]+", "• ", wa, flags=re.MULTILINE)
         wa = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", wa)
@@ -346,7 +347,8 @@ def format_message_for_channel(raw_text: str, channel: str = "widget") -> str:
         return wa
 
     if channel == "messenger":
-        fb = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"▪ \1", trimmed, flags=re.MULTILINE)
+        fb = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
+        fb = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"▪ \1", fb, flags=re.MULTILINE)
         fb = re.sub(r"^[ \t]*\*\*([^*\n]+)\*\*(:?)[ \t]*$", r"▪ \1\2", fb, flags=re.MULTILINE)
         fb = re.sub(r"^[ \t]*[-*][ \t]+\*\*([^*\n]+)\*\*", r"• \1", fb, flags=re.MULTILINE)
         fb = re.sub(r"^[ \t]*[-*][ \t]+", "• ", fb, flags=re.MULTILINE)
@@ -936,6 +938,268 @@ def load_plants_database() -> list[dict[str, Any]]:
 
 
 PLANTS_DB = load_plants_database()
+
+
+# ---------------------------------------------------------------------------
+# EBDA 225-Video YouTube RAG Catalog & Bilingual Topic Matcher
+# ---------------------------------------------------------------------------
+VIDEO_TOPIC_SYNONYM_GROUPS: list[list[str]] = [
+    ["مانجو", "مانجا"],
+    ["بابونج", "كاموميل", "الكاموميل"],
+    ["اقحوان", "كلانديولا", "الكلانديولا", "ماريجولد", "قطيفه"],
+    ["حناء", "حنه", "الحنة"],
+    ["ينسون", "يانسون", "اليانسون"],
+    ["يوسفي", "يوستفندي", "يوسفندي", "مندرين"],
+    ["تين شوكي", "التين الشوكي"],
+    ["كربون", "شهادات الكربون", "الكربون والمناخ", "مناخ", "انبعاثات"],
+    ["اجروفورست", "الاجروفورست", "غابات شجرية", "غابات", "تحميل اشجار", "اشجار خشبية"],
+    ["سماد", "تسميد", "اسمدة", "الاسمدة والكمبوست", "كمبوست", "كومبوست", "فيرمي", "شاي الكمبوست", "بيوفيرت", "بايوفيرت", "مخصبات"],
+    ["مكافحة", "المكافحة الحيوية", "افات", "حشرات", "امراض", "بياض", "ندوة", "اعفان", "من", "ذبابة", "عناكب", "توتا", "مفترس", "حشائش"],
+    ["ري", "الري", "تنقيط", "غمر", "مقنن مائي", "عطش", "صرف"],
+    ["تربة", "التربة", "ملوحة", "استصلاح", "قلوية", "خصوبة"],
+    ["زراعة عضوية", "الزراعة العضوية", "زراعة حيوية", "ديميتر", "اقتصاد المحبة", "تحول للعضوي", "عضوي"],
+    ["جمعية", "تعريفي بالجمعية", "عن الجمعية", "ebda"],
+    ["ثروة حيوانية", "الثروة الحيوانية", "مواشي", "ابقار", "جاموس", "دواجن", "علف", "حظيرة", "البان"],
+    ["حلقات تدريبية", "تدريب", "تدريبات", "توعية", "ندوة تدريبية"],
+    ["شمر", "الشمر"],
+    ["مورينجا", "المورينجا"],
+    ["سمسم", "السمسم"],
+    ["نعناع", "النعناع"],
+    ["ريحان", "الريحان"],
+    ["ثوم", "الثوم"],
+    ["بصل", "البصل"],
+    ["برتقال", "البرتقال", "موالح"],
+    ["ليمون", "الليمون"],
+    ["كركديه", "الكركديه"],
+    ["بردقوش", "البردقوش"],
+    ["زعتر", "الزعتر"],
+]
+
+
+def _vid_stem(word: str) -> str:
+    return word[2:] if len(word) >= 4 and word.startswith("ال") else word
+
+
+VIDEO_GENERIC_STOPWORDS: set[str] = {
+    _vid_stem(normalize_arabic_for_match(w))
+    for w in (
+        "في", "من", "علي", "على", "عن", "الي", "الى", "مع", "او", "و", "ثم", "ما", "هو", "هي",
+        "هل", "كيف", "ازاي", "ايه", "عايز", "ممكن", "لو", "عندي", "بتاع", "محصول", "زراعة",
+        "فدان", "للفدان", "ارض", "مشكلة", "علاج", "حل", "عضوي", "عضوية", "حيوي", "حيوية",
+        "طرق", "طريقة", "شرح", "فيديو", "فيديوهات", "لينك", "رابط", "قناة", "الجمعية", "مصر",
+        "اورجانيك", "انتاج", "مناسبة", "اهمية", "فوائد", "جديدة", "عامة", "نبات", "اشجار",
+        "توصيات", "ارشادات", "دليل", "كامل", "اخرى", "سؤال", "موضوعات",
+    )
+}
+
+
+def load_ebda_videos_db() -> list[dict[str, Any]]:
+    base_dir = Path(__file__).resolve().parent
+    data_dir = base_dir / "data"
+    candidates: list[Path] = []
+    for p in (data_dir / "ebda_youtube_videos_rag.csv", base_dir / "ebda_youtube_videos_rag.csv"):
+        if p.exists():
+            candidates.append(p)
+    if data_dir.exists():
+        for p in sorted(data_dir.glob("*.csv")):
+            if p.name != "association_plants_database.csv" and p not in candidates:
+                candidates.append(p)
+
+    seen_urls: set[str] = set()
+    videos: list[dict[str, Any]] = []
+    for csv_path in candidates:
+        try:
+            with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+                reader = csv.DictReader(fh)
+                for idx, row in enumerate(reader, start=1):
+                    url = (row.get("اللينك") or row.get("url") or row.get("link") or "").strip()
+                    title = (row.get("عنوان الفيديو") or row.get("title") or "").strip()
+                    if not url or "youtu" not in url.lower() or not title or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    topic = (row.get("الموضوع / المحصول") or row.get("الموضوع") or "").strip()
+                    summary = (row.get("بيتكلم عن ايه") or row.get("الوصف") or "").strip()
+                    duration = (row.get("المدة") or "").strip()
+                    playlist = (row.get("البلاي ليست على القناة") or "").strip()
+                    views_digits = re.sub(r"[^\d]", "", (row.get("المشاهدات") or "0"))
+                    videos.append(
+                        {
+                            "id": f"vid_{len(videos) + 1}",
+                            "index": int(re.sub(r"[^\d]", "", row.get("م") or "") or idx),
+                            "title": title,
+                            "url": url,
+                            "topic": topic,
+                            "summary": summary,
+                            "duration": duration,
+                            "playlist": playlist,
+                            "views": int(views_digits or "0"),
+                            "topic_norm": normalize_arabic_for_match(topic),
+                            "title_norm": normalize_arabic_for_match(title),
+                            "summary_norm": normalize_arabic_for_match(f"{summary} {playlist}"),
+                        }
+                    )
+        except Exception as exc:
+            logger.warning("Video CSV load warning (%s): %s", csv_path, exc)
+    logger.info("Loaded %d EBDA YouTube videos for RAG.", len(videos))
+    return videos
+
+
+EBDA_VIDEOS_DB = load_ebda_videos_db()
+
+
+VIDEO_GENERAL_TOPIC_SET: set[str] = {
+    _vid_stem(normalize_arabic_for_match(t))
+    for t in (
+        "حلقات تدريبية", "الزراعة العضوية", "المكافحة الحيوية", "الأسمدة والكمبوست",
+        "شهادات الكربون", "الكربون والمناخ", "تعريفي بالجمعية", "الري", "التربة",
+        "الثروة الحيوانية", "الأجروفورست",
+    )
+}
+
+SUBTOPIC_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("تسميد", "سماد", "اسمدة", "تغذية", "كمبوست", "كومبوست", "فيرمي", "بيوفيرت", "بايوفيرت", "شاي"),
+    ("ري", "مياه", "تنقيط", "غمر", "مقنن"),
+    ("مكافحة", "افات", "حشرات", "امراض", "حشائش", "بياض", "ندوة", "اعفان", "ذبابة", "من", "عناكب", "تربس", "جاسيد"),
+    ("حصاد", "جمع", "تجفيف", "تقليم", "تصدير", "تخزين", "مشتل", "شتلات", "تجهيز", "جور", "مسافات"),
+    ("ملوحة", "تربة", "تزهير", "عقد", "ثمار", "فوائد"),
+)
+
+
+def find_matching_ebda_videos(
+    query: str,
+    matched_plants: list[dict[str, Any]] | None = None,
+    flow_state: dict[str, Any] | None = None,
+    max_videos: int = 2,
+) -> list[dict[str, Any]]:
+    if not EBDA_VIDEOS_DB:
+        return []
+    matched_plants = matched_plants or []
+    parts = [query or "", *[p.get("name", "") for p in matched_plants]]
+    if flow_state and flow_state.get("selected_plant_name"):
+        parts.append(str(flow_state["selected_plant_name"]))
+    combined_norm = normalize_arabic_for_match(" ".join(parts))
+    base_words = [w for w in combined_norm.split() if len(w) >= 2]
+
+    meaningful_tokens: set[str] = set()
+    expanded_phrases: set[str] = set()
+    for w in base_words:
+        st = _vid_stem(w)
+        if len(st) >= 2 and st not in VIDEO_GENERIC_STOPWORDS:
+            meaningful_tokens.add(st)
+
+    base_stems = {_vid_stem(w) for w in base_words}
+    combined_stripped = " ".join(_vid_stem(w) for w in base_words)
+    for grp in VIDEO_TOPIC_SYNONYM_GROUPS:
+        ngrp = [normalize_arabic_for_match(g) for g in grp]
+        hit = any(
+            ((g in combined_norm) or (" ".join(_vid_stem(x) for x in g.split()) in combined_stripped))
+            if (" " in g)
+            else (_vid_stem(g) in base_stems or (len(_vid_stem(g)) >= 5 and _vid_stem(g) in combined_norm))
+            for g in ngrp
+        )
+        if hit:
+            for ng in ngrp:
+                expanded_phrases.add(ng)
+                for w in ng.split():
+                    st = _vid_stem(w)
+                    if len(st) >= 2 and st not in VIDEO_GENERIC_STOPWORDS:
+                        meaningful_tokens.add(st)
+
+    if not meaningful_tokens and not expanded_phrases:
+        return []
+
+    subtopic_set: set[str] = set()
+    for sg in SUBTOPIC_SYNONYM_GROUPS:
+        norm_sg = [normalize_arabic_for_match(x) for x in sg]
+        if any(_vid_stem(nx) in base_stems or (len(_vid_stem(nx)) >= 5 and _vid_stem(nx) in combined_norm) for nx in norm_sg):
+            for nx in norm_sg:
+                subtopic_set.add(_vid_stem(nx))
+
+    plant_stems = [
+        _vid_stem(normalize_arabic_for_match(p.get("name", "")))
+        for p in matched_plants
+        if p.get("name")
+    ]
+    if flow_state and flow_state.get("selected_plant_name"):
+        psel = _vid_stem(normalize_arabic_for_match(str(flow_state["selected_plant_name"])))
+        if len(psel) >= 2 and psel not in plant_stems:
+            plant_stems.append(psel)
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for vid in EBDA_VIDEOS_DB:
+        score = 0.0
+        topic_norm = vid["topic_norm"]
+        topic_stem = _vid_stem(topic_norm)
+        topic_words = [_vid_stem(w) for w in topic_norm.split()]
+        is_generic_cat = topic_stem in VIDEO_GENERAL_TOPIC_SET
+        title_norm = vid["title_norm"]
+        summary_norm = vid["summary_norm"]
+        title_words = [_vid_stem(w) for w in title_norm.split()]
+        summary_words = [_vid_stem(w) for w in summary_norm.split()]
+
+        for phr in expanded_phrases:
+            p_stem = _vid_stem(phr)
+            if topic_norm == phr or topic_stem == p_stem:
+                score += 38 if is_generic_cat else 72
+                break
+            if len(phr) >= 5 and (phr in topic_norm or topic_norm in phr):
+                score += 26 if is_generic_cat else 52
+                break
+
+        for ps in plant_stems:
+            if len(ps) < 2:
+                continue
+            if topic_stem == ps or ps in topic_words:
+                score += 56
+            elif ps in title_words or (len(ps) >= 5 and ps in title_norm):
+                score += 28
+
+        for tok in meaningful_tokens:
+            if topic_stem == tok or tok in topic_words:
+                score += 16 if is_generic_cat else 34
+            elif len(tok) >= 5 and tok in topic_norm:
+                score += 10 if is_generic_cat else 20
+            if tok in title_words or (len(tok) >= 5 and tok in title_norm):
+                score += 14
+            elif tok in summary_words or (len(tok) >= 5 and tok in summary_norm):
+                score += 7
+
+        matched_sub = False
+        for sub in subtopic_set:
+            if sub in title_words or (len(sub) >= 5 and sub in title_norm):
+                score += 24
+                matched_sub = True
+                break
+        if not matched_sub:
+            for sub in subtopic_set:
+                if sub in summary_words or (len(sub) >= 5 and sub in summary_norm):
+                    score += 12
+                    break
+
+        if score > 0 and vid["views"] > 0:
+            score += min(1.5, vid["views"] / 2000.0)
+        scored.append((score, vid))
+
+    min_score = 18.0 if plant_stems else 22.0
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [v for s, v in scored if s >= min_score][:max_videos]
+
+
+def format_ebda_videos_block(videos: list[dict[str, Any]], lang: str = "ar") -> str:
+    if not videos:
+        return ""
+    heading = (
+        "🎥 **Recommended EBDA Video Guides (Arabic):**"
+        if lang == "en"
+        else "🎥 **Empfohlene EBDA-Lernvideos (Arabisch):**"
+        if lang == "de"
+        else "🎥 **فيديوهات إرشادية من قناة الجمعية (EBDA):**"
+    )
+    lines = []
+    for v in videos:
+        dur = f" ({v['duration']})" if v.get("duration") else ""
+        lines.append(f"- 🎬 [{v['title']}]({v['url']}){dur}")
+    return heading + "\n" + "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -2030,10 +2294,34 @@ async def process_advisor_turn(
         if flow_turn["next_flow_state"].get("language"):
             session["language"] = flow_turn["next_flow_state"]["language"]
 
+    lang = session.get("language") or flow_turn.get("next_flow_state", {}).get("language") or "ar"
+    max_videos = 1 if channel == "whatsapp" else 2
+
     if flow_turn["kind"] == "instant" and (not has_image or is_explicit_nav):
         if flow_turn.get("completed_registration"):
             REGISTRATIONS.insert(0, flow_turn["completed_registration"])
-        formatted = format_message_for_channel(flow_turn["answer"], channel)
+        raw_ans = flow_turn["answer"]
+        next_mode = (flow_turn.get("next_flow_state") or {}).get("mode", "idle")
+        next_step = (flow_turn.get("next_flow_state") or {}).get("step", "")
+        skip_video = (
+            next_mode in ("register", "select_language")
+            or raw_ans == "تفضل بكتابة سؤالك"
+            or bool(re.match(r"^(أهلاً|اهلا|مرحباً|Welcome|Herzlich|اختر|عذراً، لم نتمكن|تفضل باختيار|هل تقصد|Please choose|Bitte wählen)", raw_ans.strip(), flags=re.IGNORECASE))
+            or next_step in ("select_crop_category", "select_plant_in_category", "enter_other_plant_name", "confirm_fuzzy_plant", "choose_topic_scope")
+            or (next_step == "select_general_topic" and "اختر الموضوع" in raw_ans)
+        )
+        if not skip_video:
+            inst_videos = find_matching_ebda_videos(
+                effective_text,
+                matched_plants=[],
+                flow_state=flow_turn.get("next_flow_state") or session.get("flow_state"),
+                max_videos=max_videos,
+            )
+            if inst_videos:
+                vblock = format_ebda_videos_block(inst_videos, lang)
+                raw_ans = raw_ans.rstrip() + "\n\n" + vblock
+
+        formatted = format_message_for_channel(raw_ans, channel)
         session["messages"].append({"role": "user", "content": effective_text})
         session["messages"].append({"role": "assistant", "content": formatted})
         return {
@@ -2042,9 +2330,29 @@ async def process_advisor_turn(
             "model_used": "ebda-flow-engine",
         }
 
-    lang = session.get("language") or "ar"
     focused_ctx = flow_turn.get("focused_db_context", "")
     fallback_txt = flow_turn.get("deterministic_fallback", "")
+    matched_plants = flow_turn.get("matched_plants") or []
+    matched_videos = find_matching_ebda_videos(
+        effective_text,
+        matched_plants=matched_plants,
+        flow_state=flow_turn.get("next_flow_state") or session.get("flow_state"),
+        max_videos=max_videos,
+    )
+    videos_ctx_lines = []
+    for idx, vid in enumerate(matched_videos, start=1):
+        vdur = f" ({vid['duration']})" if vid.get("duration") else ""
+        videos_ctx_lines.append(
+            f"{idx}) الموضوع: {vid['topic']} | العنوان: {vid['title']}{vdur}\n"
+            f"   الشرح: {vid['summary']}\n"
+            f"   الرابط: {vid['url']}"
+        )
+    videos_prompt_section = (
+        "\n\n[فيديوهات قناة الجمعية (EBDA) المرتبطة بالسؤال — استفد من محتواها وأرفق روابطها في نهاية الرد]:\n"
+        + "\n".join(videos_ctx_lines)
+        if videos_ctx_lines
+        else ""
+    )
 
     style_rule = (
         "نقاط قصيرة للموبايل، خط عريض *نص* وعلامة • بدون ** أو #."
@@ -2053,7 +2361,7 @@ async def process_advisor_turn(
         if channel == "messenger"
         else "إجابة منظمة بعناوين (**عنوان:**) ونقاط عملية بمعدلات الفدان."
     )
-    prompt = f"[القناة]: {channel}\n[التنسيق]: {style_rule}\n[اللغة]: {lang}\n{focused_ctx}\n\n[رسالة المستخدم]: {effective_text}"
+    prompt = f"[القناة]: {channel}\n[التنسيق]: {style_rule}\n[اللغة]: {lang}\n{focused_ctx}{videos_prompt_section}\n\n[رسالة المستخدم]: {effective_text}"
 
     if has_image:
         prompt += (
@@ -2088,6 +2396,16 @@ async def process_advisor_turn(
         model_used = "ebda-vision-fallback"
     elif not answer:
         answer = fallback_txt
+
+    ai_videos = matched_videos
+    if not ai_videos and has_image and answer:
+        ai_videos = find_matching_ebda_videos(
+            f"{effective_text} {answer[:320]}",
+            matched_plants=matched_plants,
+            max_videos=max_videos,
+        )
+    if ai_videos and "youtu" not in answer.lower():
+        answer = answer.rstrip() + "\n\n" + format_ebda_videos_block(ai_videos, lang)
 
     quick_replies = (
         ["موضوعات الزراعة العضوية", "هل توجد مشكلة في محصول؟", "القائمة الرئيسية"]
@@ -2432,6 +2750,7 @@ async def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "crops_loaded": len(PLANTS_DB),
+        "videos_loaded": len(EBDA_VIDEOS_DB),
         "governorates": len(EGYPT_GOVERNORATES),
         "gemini_configured": bool(os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY),
         "whatsapp_configured": bool(WHATSAPP_TOKEN and WHATSAPP_PHONE_ID),

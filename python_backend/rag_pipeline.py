@@ -155,6 +155,42 @@ class AgronomyRAGPipeline:
             with path.open("r", encoding="utf-8-sig") as fh:
                 reader = csv.DictReader(fh)
                 for row_idx, row in enumerate(reader, start=1):
+                    yt_url = (row.get("اللينك") or row.get("url") or row.get("link") or row.get("URL") or "").strip()
+                    vid_title = (row.get("عنوان الفيديو") or row.get("title") or "").strip()
+                    vid_topic = (row.get("الموضوع / المحصول") or row.get("الموضوع") or "").strip()
+                    vid_summary = (row.get("بيتكلم عن ايه") or row.get("الوصف") or "").strip()
+                    vid_duration = (row.get("المدة") or "").strip()
+                    vid_playlist = (row.get("البلاي ليست على القناة") or "").strip()
+
+                    if yt_url and "youtu" in yt_url.lower() and vid_title:
+                        section = f"فيديو {vid_topic or 'EBDA'} — {vid_title}"[:90]
+                        parts = [f"فيديو إرشادي EBDA — الموضوع: {vid_topic or 'عام'} | العنوان: {vid_title}"]
+                        if vid_playlist:
+                            parts.append(f"السلسلة: {vid_playlist}")
+                        if vid_duration:
+                            parts.append(f"المدة: {vid_duration}")
+                        passage = " | ".join(parts)
+                        if vid_summary:
+                            passage += f"\nملخص المحتوى: {vid_summary}"
+                        passage += f"\nرابط الفيديو على يوتيوب: {yt_url}"
+                        chunks.append(
+                            (
+                                passage,
+                                {
+                                    "source": path.name,
+                                    "format": "CSV",
+                                    "section": section,
+                                    "source_type": "local_file",
+                                    "video_url": yt_url,
+                                    "video_title": vid_title,
+                                    "video_topic": vid_topic,
+                                    "video_duration": vid_duration,
+                                    "ingested_at": now_iso,
+                                },
+                            )
+                        )
+                        continue
+
                     primary = next(iter(row.values()), f"Row {row_idx}")
                     kv_pairs = [f"{k}: {v}" for k, v in row.items() if v is not None and str(v).strip() != ""]
                     passage = f"سجل جدول ({primary}) — " + " | ".join(kv_pairs)
@@ -258,18 +294,22 @@ class AgronomyRAGPipeline:
             similarity = max(0.0, 1.0 - float(dist))
             if similarity < min_similarity:
                 continue
-            ranked.append(
-                {
-                    "id": chunk_id,
-                    "text": doc,
-                    "source": (meta or {}).get("source", "unknown"),
-                    "format": (meta or {}).get("format", "TXT"),
-                    "section": (meta or {}).get("section", ""),
-                    "source_type": (meta or {}).get("source_type", "local_file"),
-                    "ingested_at": (meta or {}).get("ingested_at", ""),
-                    "similarity": round(similarity, 4),
-                }
-            )
+            item: dict[str, Any] = {
+                "id": chunk_id,
+                "text": doc,
+                "source": (meta or {}).get("source", "unknown"),
+                "format": (meta or {}).get("format", "TXT"),
+                "section": (meta or {}).get("section", ""),
+                "source_type": (meta or {}).get("source_type", "local_file"),
+                "ingested_at": (meta or {}).get("ingested_at", ""),
+                "similarity": round(similarity, 4),
+            }
+            if (meta or {}).get("video_url"):
+                item["video_url"] = meta["video_url"]
+                item["video_title"] = meta.get("video_title", "")
+                item["video_topic"] = meta.get("video_topic", "")
+                item["video_duration"] = meta.get("video_duration", "")
+            ranked.append(item)
         return ranked
 
     @staticmethod

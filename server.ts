@@ -17,6 +17,7 @@ import {
   formatTitleWithIcon,
   loadAssociationPlantsDatabase,
   MAIN_MENU_SUGGESTIONS,
+  normalizeArabicForMatch,
   shortenChoiceTitle,
   TOR_ELEVEN_FAQS,
   TOR_SEVEN_TOPICS,
@@ -253,6 +254,23 @@ const ADVISOR_SYSTEM_INSTRUCTION = `أنت المستشار الزراعي ال�
         "اللقطة دي مش واضحة قوي أو مش باين فيها ورق نبات أو إصابة زراعية واضحة. صورلنا ورقة النبات المصابة أو الفرع في إضاءة شمس كويسة ومن مسافة قريبة، وارفع الصورة تاني وهنشخصهالك فوراً بإذن الله."`;
 
 let plantsDatabase: PlantDatabaseRecord[] = [];
+export interface EbdaVideoRecord {
+  id: string;
+  index: number;
+  title: string;
+  url: string;
+  topic: string;
+  video_type: string;
+  summary: string;
+  duration: string;
+  views: number;
+  playlist: string;
+  topic_norm: string;
+  title_norm: string;
+  summary_norm: string;
+}
+
+let ebdaVideosCatalog: EbdaVideoRecord[] = [];
 let vectorChunks: VectorChunk[] = [];
 let appState: PersistentAppState = {
   sessions: {},
@@ -262,6 +280,305 @@ let appState: PersistentAppState = {
   registrations: [],
   voice_messages_count: 0,
 };
+
+function stripAlWord(w: string): string {
+  return w.length >= 4 && w.startsWith("ال") ? w.slice(2) : w;
+}
+
+const VIDEO_TOPIC_SYNONYM_GROUPS: string[][] = [
+  ["مانجو", "مانجا"],
+  ["بابونج", "كاموميل", "الكاموميل"],
+  ["اقحوان", "كلانديولا", "الكلانديولا", "ماريجولد", "قطيفه"],
+  ["حناء", "حنه", "الحنة"],
+  ["ينسون", "يانسون", "اليانسون"],
+  ["يوسفي", "يوستفندي", "يوسفندي", "مندرين"],
+  ["تين شوكي", "التين الشوكي"],
+  ["كربون", "شهادات الكربون", "الكربون والمناخ", "مناخ", "انبعاثات"],
+  ["اجروفورست", "الاجروفورست", "غابات شجرية", "غابات", "تحميل اشجار", "اشجار خشبية"],
+  ["سماد", "تسميد", "اسمدة", "الاسمدة والكمبوست", "كمبوست", "كومبوست", "فيرمي", "شاي الكمبوست", "بيوفيرت", "بايوفيرت", "مخصبات"],
+  ["مكافحة", "المكافحة الحيوية", "افات", "حشرات", "امراض", "بياض", "ندوة", "اعفان", "من", "ذبابة", "عناكب", "توتا", "مفترس", "حشائش"],
+  ["ري", "الري", "تنقيط", "غمر", "مقنن مائي", "عطش", "صرف"],
+  ["تربة", "التربة", "ملوحة", "استصلاح", "قلوية", "خصوبة"],
+  ["زراعة عضوية", "الزراعة العضوية", "زراعة حيوية", "ديميتر", "اقتصاد المحبة", "تحول للعضوي", "عضوي"],
+  ["جمعية", "تعريفي بالجمعية", "عن الجمعية", "ebda"],
+  ["ثروة حيوانية", "الثروة الحيوانية", "مواشي", "ابقار", "جاموس", "دواجن", "علف", "حظيرة", "البان"],
+  ["حلقات تدريبية", "تدريب", "تدريبات", "توعية", "ندوة تدريبية"],
+  ["شمر", "الشمر"],
+  ["مورينجا", "المورينجا"],
+  ["سمسم", "السمسم"],
+  ["نعناع", "النعناع"],
+  ["ريحان", "الريحان"],
+  ["ثوم", "الثوم"],
+  ["بصل", "البصل"],
+  ["برتقال", "البرتقال", "موالح"],
+  ["ليمون", "الليمون"],
+  ["كركديه", "الكركديه"],
+  ["بردقوش", "البردقوش"],
+  ["زعتر", "الزعتر"],
+];
+
+const VIDEO_GENERIC_STOPWORDS = new Set(
+  [
+    "في", "من", "علي", "على", "عن", "الي", "الى", "مع", "او", "و", "ثم", "ما", "هو", "هي",
+    "هل", "كيف", "ازاي", "ايه", "عايز", "ممكن", "لو", "عندي", "بتاع", "محصول", "زراعه", "زراعة",
+    "الزراعه", "الزراعة", "فدان", "للفدان", "ارض", "الارض", "مشكله", "مشكلة", "علاج", "حل",
+    "عضوي", "عضويه", "عضوية", "حيوي", "حيويه", "حيوية", "طرق", "طريقه", "طريقة", "شرح",
+    "فيديو", "فيديوهات", "لينك", "رابط", "قناة", "الجمعيه", "الجمعية", "مصر", "اورجانيك",
+    "انتاج", "مناسبه", "مناسبة", "اهميه", "اهمية", "فوائد", "جديده", "عامه", "عامة",
+    "نبات", "اشجار", "توصيات", "ارشادات", "دليل", "كامل", "اخرى", "سؤال", "موضوعات",
+  ].map((w) => stripAlWord(normalizeArabicForMatch(w)))
+);
+
+async function loadEbdaVideosCatalog(): Promise<EbdaVideoRecord[]> {
+  try {
+    await fsp.mkdir(DATA_DIR, { recursive: true });
+    const files = (await fsp.readdir(DATA_DIR)).filter(
+      (f) => !f.startsWith(".") && !f.startsWith("~$") && f.toLowerCase().endsWith(".csv") && f !== "association_plants_database.csv"
+    );
+    // Prioritize ebda_youtube_videos_rag.csv first
+    files.sort((a, b) => (a === "ebda_youtube_videos_rag.csv" ? -1 : b === "ebda_youtube_videos_rag.csv" ? 1 : a.localeCompare(b)));
+
+    const seenUrls = new Set<string>();
+    const out: EbdaVideoRecord[] = [];
+    for (const fname of files) {
+      const fullPath = path.join(DATA_DIR, fname);
+      const raw = await fsp.readFile(fullPath, "utf8");
+      const rows = parseCsvRows(raw);
+      rows.forEach((row, idx) => {
+        const url = (row["اللينك"] || row["url"] || row["link"] || row["URL"] || "").trim();
+        const title = (row["عنوان الفيديو"] || row["title"] || row["العنوان"] || "").trim();
+        if (!url || !/youtu\.?be/i.test(url) || !title) return;
+        if (seenUrls.has(url)) return;
+        seenUrls.add(url);
+
+        const topic = (row["الموضوع / المحصول"] || row["الموضوع"] || row["المحصول"] || row["topic"] || "").trim();
+        const videoType = (row["نوع الفيديو"] || row["type"] || "").trim();
+        const summary = (row["بيتكلم عن ايه"] || row["الوصف"] || row["summary"] || "").trim();
+        const duration = (row["المدة"] || row["duration"] || "").trim();
+        const viewsRaw = (row["المشاهدات"] || row["views"] || "0").replace(/[^\d]/g, "");
+        const playlist = (row["البلاي ليست على القناة"] || row["playlist"] || "").trim();
+
+        out.push({
+          id: `vid_${sha256Short(`${url}::${title}`)}`,
+          index: Number((row["م"] || "").trim()) || idx + 1,
+          title,
+          url,
+          topic,
+          video_type: videoType,
+          summary,
+          duration,
+          views: Number(viewsRaw || "0") || 0,
+          playlist,
+          topic_norm: normalizeArabicForMatch(topic),
+          title_norm: normalizeArabicForMatch(title),
+          summary_norm: normalizeArabicForMatch(`${summary} ${playlist}`),
+        });
+      });
+    }
+    return out;
+  } catch (err) {
+    console.warn("Failed loading EBDA videos catalog:", err instanceof Error ? err.message : err);
+    return [];
+  }
+}
+
+const VIDEO_GENERAL_TOPIC_SET = new Set(
+  [
+    "حلقات تدريبية",
+    "الزراعة العضوية",
+    "المكافحة الحيوية",
+    "الأسمدة والكمبوست",
+    "شهادات الكربون",
+    "الكربون والمناخ",
+    "تعريفي بالجمعية",
+    "الري",
+    "التربة",
+    "الثروة الحيوانية",
+    "الأجروفورست",
+  ].map((t) => stripAlWord(normalizeArabicForMatch(t)))
+);
+
+const SUBTOPIC_SYNONYM_GROUPS: string[][] = [
+  ["تسميد", "سماد", "اسمدة", "تغذية", "كمبوست", "كومبوست", "فيرمي", "بيوفيرت", "بايوفيرت", "شاي"],
+  ["ري", "مياه", "تنقيط", "غمر", "مقنن"],
+  ["مكافحة", "افات", "حشرات", "امراض", "حشائش", "بياض", "ندوة", "اعفان", "ذبابة", "من", "عناكب", "تربس", "جاسيد"],
+  ["حصاد", "جمع", "تجفيف", "تقليم", "تصدير", "تخزين", "مشتل", "شتلات", "تجهيز", "جور", "مسافات"],
+  ["ملوحة", "تربة", "تزهير", "عقد", "ثمار", "فوائد"],
+];
+
+function expandVideoQueryTerms(rawText: string, matchedPlants: PlantDatabaseRecord[], flowState?: SessionFlowState): {
+  expandedPhrases: string[];
+  meaningfulTokens: string[];
+  subtopicTokens: string[];
+} {
+  const parts = [rawText, ...matchedPlants.map((p) => p.name)];
+  if (flowState?.selected_plant_name && !parts.includes(flowState.selected_plant_name)) {
+    parts.push(flowState.selected_plant_name);
+  }
+  const combinedNorm = normalizeArabicForMatch(parts.join(" "));
+  const baseWords = combinedNorm.split(" ").filter((w) => w.length >= 2);
+  const meaningfulSet = new Set<string>();
+  const phraseSet = new Set<string>();
+
+  for (const w of baseWords) {
+    const stem = stripAlWord(w);
+    if (stem.length >= 2 && !VIDEO_GENERIC_STOPWORDS.has(stem)) {
+      meaningfulSet.add(stem);
+    }
+  }
+
+  const combinedStripped = baseWords.map(stripAlWord).join(" ");
+  for (const group of VIDEO_TOPIC_SYNONYM_GROUPS) {
+    const normGroup = group.map((g) => normalizeArabicForMatch(g));
+    const baseStems = new Set(baseWords.map(stripAlWord));
+    const hasGroupHit = normGroup.some((g) => {
+      const sg = stripAlWord(g);
+      if (g.includes(" ")) {
+        const gStripped = g.split(" ").map(stripAlWord).join(" ");
+        return combinedNorm.includes(g) || combinedStripped.includes(gStripped);
+      }
+      return baseStems.has(sg) || (sg.length >= 5 && combinedNorm.includes(sg));
+    });
+    if (hasGroupHit) {
+      for (const ng of normGroup) {
+        phraseSet.add(ng);
+        for (const w of ng.split(" ")) {
+          const sw = stripAlWord(w);
+          if (sw.length >= 2 && !VIDEO_GENERIC_STOPWORDS.has(sw)) {
+            meaningfulSet.add(sw);
+          }
+        }
+      }
+    }
+  }
+
+  const subtopicSet = new Set<string>();
+  const baseStemsForSub = new Set(baseWords.map(stripAlWord));
+  for (const sg of SUBTOPIC_SYNONYM_GROUPS) {
+    const normSg = sg.map((x) => normalizeArabicForMatch(x));
+    const hit = normSg.some((nx) => {
+      const snx = stripAlWord(nx);
+      return baseStemsForSub.has(snx) || (snx.length >= 5 && combinedNorm.includes(snx));
+    });
+    if (hit) {
+      for (const nx of normSg) subtopicSet.add(stripAlWord(nx));
+    }
+  }
+
+  return {
+    expandedPhrases: Array.from(phraseSet),
+    meaningfulTokens: Array.from(meaningfulSet),
+    subtopicTokens: Array.from(subtopicSet),
+  };
+}
+
+function findMatchingEbdaVideos(
+  query: string,
+  matchedPlants: PlantDatabaseRecord[],
+  flowState?: SessionFlowState,
+  maxResults = 2
+): EbdaVideoRecord[] {
+  if (!ebdaVideosCatalog.length) return [];
+  const { expandedPhrases, meaningfulTokens, subtopicTokens } = expandVideoQueryTerms(
+    query,
+    matchedPlants,
+    flowState
+  );
+  if (!meaningfulTokens.length && !expandedPhrases.length) return [];
+
+  const plantStems = matchedPlants
+    .map((p) => stripAlWord(normalizeArabicForMatch(p.name)))
+    .filter((s) => s.length >= 2);
+  if (flowState?.selected_plant_name) {
+    const selStem = stripAlWord(normalizeArabicForMatch(flowState.selected_plant_name));
+    if (selStem.length >= 2 && !plantStems.includes(selStem)) plantStems.push(selStem);
+  }
+
+  const scored = ebdaVideosCatalog.map((vid) => {
+    let score = 0;
+    const topicStem = stripAlWord(vid.topic_norm);
+    const topicWords = vid.topic_norm.split(" ").map(stripAlWord);
+    const isGenericCat = VIDEO_GENERAL_TOPIC_SET.has(topicStem);
+    const titleWords = vid.title_norm.split(" ").map(stripAlWord);
+    const summaryWords = vid.summary_norm.split(" ").map(stripAlWord);
+
+    // 1. Crop-specific topics outweigh generic category buckets when a crop is mentioned
+    for (const phrase of expandedPhrases) {
+      const pStem = stripAlWord(phrase);
+      if (vid.topic_norm === phrase || topicStem === pStem) {
+        score += isGenericCat ? 38 : 72;
+        break;
+      }
+      if (phrase.length >= 5 && (vid.topic_norm.includes(phrase) || phrase.includes(vid.topic_norm))) {
+        score += isGenericCat ? 26 : 52;
+        break;
+      }
+    }
+
+    // 2. Direct plant stem match
+    for (const ps of plantStems) {
+      if (topicStem === ps || topicWords.includes(ps)) {
+        score += 56;
+      } else if (titleWords.includes(ps) || (ps.length >= 5 && vid.title_norm.includes(ps))) {
+        score += 28;
+      }
+    }
+
+    // 3. Meaningful domain tokens (whole word/stem match for short words; substring only for >= 5 chars)
+    for (const tok of meaningfulTokens) {
+      if (topicStem === tok || topicWords.includes(tok)) score += isGenericCat ? 16 : 34;
+      else if (tok.length >= 5 && vid.topic_norm.includes(tok)) score += isGenericCat ? 10 : 20;
+      if (titleWords.includes(tok) || (tok.length >= 5 && vid.title_norm.includes(tok))) score += 14;
+      else if (summaryWords.includes(tok) || (tok.length >= 5 && vid.summary_norm.includes(tok))) score += 7;
+    }
+
+    // 4. Subtopic specificity boost (fertilization/irrigation/pest/drying/harvest)
+    let matchedSub = false;
+    for (const sub of subtopicTokens) {
+      if (titleWords.includes(sub) || (sub.length >= 5 && vid.title_norm.includes(sub))) {
+        score += 24;
+        matchedSub = true;
+        break;
+      }
+    }
+    if (!matchedSub) {
+      for (const sub of subtopicTokens) {
+        if (summaryWords.includes(sub) || (sub.length >= 5 && vid.summary_norm.includes(sub))) {
+          score += 12;
+          break;
+        }
+      }
+    }
+
+    if (score > 0 && vid.views > 0) {
+      score += Math.min(1.5, vid.views / 2000);
+    }
+
+    return { vid, score };
+  });
+
+  const minScore = matchedPlants.length > 0 || flowState?.selected_plant_name ? 18 : 22;
+  scored.sort((a, b) => b.score - a.score);
+  return scored
+    .filter((s) => s.score >= minScore)
+    .slice(0, maxResults)
+    .map((s) => s.vid);
+}
+
+function formatEbdaVideosMarkdown(videos: EbdaVideoRecord[], lang = "ar"): string {
+  if (!videos.length) return "";
+  const heading =
+    lang === "en"
+      ? "🎥 **Recommended EBDA Video Guides (Arabic):**"
+      : lang === "de"
+      ? "🎥 **Empfohlene EBDA-Lernvideos (Arabisch):**"
+      : "🎥 **فيديوهات إرشادية من قناة الجمعية (EBDA):**";
+  const lines = videos.map((v) => {
+    const dur = v.duration ? ` (${v.duration})` : "";
+    return `- 🎬 [${v.title}](${v.url})${dur}`;
+  });
+  return `${heading}\n${lines.join("\n")}`;
+}
 
 function sha256Short(input: string): string {
   return crypto.createHash("sha256").update(input, "utf8").digest("hex").slice(0, 20);
@@ -563,6 +880,33 @@ async function parseLocalFileToChunks(filePath: string): Promise<VectorChunk[]> 
     const raw = await fsp.readFile(filePath, "utf8");
     const rows = parseCsvRows(raw);
     rows.forEach((row, rIdx) => {
+      const ytUrl = (row["اللينك"] || row["url"] || row["link"] || row["URL"] || "").trim();
+      const vidTitle = (row["عنوان الفيديو"] || row["title"] || "").trim();
+      const vidTopic = (row["الموضوع / المحصول"] || row["الموضوع"] || "").trim();
+      const vidSummary = (row["بيتكلم عن ايه"] || row["الوصف"] || "").trim();
+      const vidDuration = (row["المدة"] || "").trim();
+      const vidPlaylist = (row["البلاي ليست على القناة"] || "").trim();
+
+      if (ytUrl && /youtu\.?be/i.test(ytUrl) && vidTitle) {
+        const section = `فيديو ${vidTopic || "EBDA"} — ${vidTitle}`.slice(0, 90);
+        const text =
+          `فيديو إرشادي EBDA — الموضوع: ${vidTopic || "عام"} | العنوان: ${vidTitle}` +
+          (vidPlaylist ? ` | السلسلة: ${vidPlaylist}` : "") +
+          (vidDuration ? ` | المدة: ${vidDuration}` : "") +
+          (vidSummary ? `\nملخص المحتوى: ${vidSummary}` : "") +
+          `\nرابط الفيديو على يوتيوب: ${ytUrl}`;
+        created.push({
+          id: `chk_${sha256Short(`${filename}::${section}::${ytUrl}`)}`,
+          source: filename,
+          format: "CSV",
+          section,
+          source_type: "local_file",
+          text,
+          ingested_at: nowIso,
+        });
+        return;
+      }
+
       const firstVal = Object.values(row)[0] || `Row ${rIdx + 1}`;
       const kv = Object.entries(row)
         .filter(([, v]) => v !== "")
@@ -796,6 +1140,7 @@ async function syncLocalKnowledgeBase(forceReembed = false): Promise<{ files: nu
 
   vectorChunks = allChunks;
   await saveVectorStore();
+  ebdaVideosCatalog = await loadEbdaVideosCatalog();
   return { files: fileCount, chunks: vectorChunks.length };
 }
 
@@ -922,11 +1267,22 @@ function buildAugmentedPrompt(
   citations: RetrievedCitation[],
   focusedDbContext: string,
   channel: string,
-  sessionLanguage: string = "ar"
+  sessionLanguage: string = "ar",
+  matchedVideos: EbdaVideoRecord[] = []
 ): string {
   const ragBlock =
     citations.length > 0
       ? citations.map((c, i) => `[معلومة إضافية ${i + 1} من ${c.source}]:\n${c.text}`).join("\n\n")
+      : "";
+
+  const videosBlock =
+    matchedVideos.length > 0
+      ? matchedVideos
+          .map(
+            (v, i) =>
+              `${i + 1}) الموضوع: ${v.topic} | العنوان: ${v.title}${v.duration ? ` (${v.duration})` : ""}\n   الشرح: ${v.summary}\n   الرابط المباشر: ${v.url}`
+          )
+          .join("\n")
       : "";
 
   const langInstruction =
@@ -943,7 +1299,7 @@ function buildAugmentedPrompt(
       ? "صِغ الرد ليناسب رسائل إنستجرام (Instagram DM): نص صافي ومباشر بدون أي نجوم ** أو * أو # نهائياً وبحد أقصى 850 حرفاً في نقاط قصيرة تبدأ بـ • وعناوين تبدأ بـ ▪."
       : channel === "messenger"
       ? "صِغ الرد ليناسب تطبيق فيسبوك ماسنجر: نص صافي ومباشر بدون أي نجوم ** أو * أو # نهائياً، مع تقسيم الكلام إلى نقاط قصيرة تبدأ بـ • وعناوين قصيرة تبدأ بـ ▪ ليسهل قراءته على الموبايل."
-      : "صِغ الرد ليناسب الموقع الإلكتروني الرسمي للشركة/الجمعية: إجابة منظمة ووافية بعناوين فرعية واضحة (**عنوان:**) ونقاط عملية مرتبة بمعدلات الفدان.";
+      : "صِغ الرد ليناسب الموقع الإلكتروني الرسمي للشركة/الجمعية: إجابة منظمة وواضحة بعناوين فرعية واضحة (**عنوان:**) ونقاط عملية مرتبة بمعدلات الفدان.";
 
   return `[اللغة المطلوبة / Target Language]: ${sessionLanguage}
 [توجيه الصياغة اللغوية]: ${langInstruction}
@@ -958,7 +1314,11 @@ function buildAugmentedPrompt(
   }
 [قاعدة تنسيق القناة]: ${channelStyleRule}
 
-${focusedDbContext ? `${focusedDbContext}\n\n` : ""}${ragBlock ? `[مراجع مساندة من شيتات وملفات الجمعية]:\n${ragBlock}\n\n` : ""}[استدعاء المعارف الخارجية عند غياب البيانات المحلية]:
+${focusedDbContext ? `${focusedDbContext}\n\n` : ""}${ragBlock ? `[مراجع مساندة من شيتات وملفات الجمعية]:\n${ragBlock}\n\n` : ""}${
+    videosBlock
+      ? `[فيديوهات قناة الجمعية (EBDA) المرتبطة بالسؤال — استفد من شرحها الفني وأرفق روابطها المباشرة للمستخدم في نهاية الرد]:\n${videosBlock}\n\n`
+      : ""
+  }[استدعاء المعارف الخارجية عند غياب البيانات المحلية]:
 إذا سأل المستخدم عن محصول غير وارد في الملفات المرفقة أعلاه (مثل الفستق الحلبي Pistachio، البولونيا Paulownia، فاكهة التنين Dragon Fruit، الأفوكادو Avocado، الكينوا Quinoa، الماكاديميا Macadamia، التين الشوكي، الباشن فروت Passion Fruit، أو أي سؤال زراعي مفتوح):
 - استدعِ فوراً معلوماتك الزراعية العميقة وقدم دليلاً عملياً متكاملاً بنسبة 100% زراعة عضوية وحيوية (تجهيز الأرض، التسميد الحيوي والكمبوست للفدان، شبكة الري، والمكافحة الحيوية بالبدائل الطبيعية كالنيم والصابون البوتاسي وترايكوديرما وباسيلس).
 - لا تعتذر ولا تقل "غير متوفر بالبيانات"، بل أجب مباشرة وبثقة كخبير زراعي متخصص.
@@ -1125,9 +1485,82 @@ async function generateAdvisorAnswer(
     }
   }
 
+  const activeLanguage = session.language || session.flow_state?.language || "ar";
+  const maxVideosForChannel = session.channel === "whatsapp" || session.channel === "instagram" ? 1 : 2;
+
   if (flowTurn.kind === "instant" && (!hasImage || isExplicitNav)) {
     if (flowTurn.completed_registration) {
       appState.registrations.unshift(flowTurn.completed_registration);
+    }
+
+    const nextMode = flowTurn.next_flow_state?.mode || "idle";
+    const nextStep = flowTurn.next_flow_state?.step || "";
+    const skipVideoOnInstant =
+      nextMode === "register" ||
+      nextMode === "select_language" ||
+      flowTurn.answer === "تفضل بكتابة سؤالك" ||
+      /^(أهلاً|اهلا|مرحباً|Welcome|Herzlich|اختر|عذراً، لم نتمكن|تفضل باختيار|هل تقصد|Please choose|Bitte wählen)/i.test(
+        flowTurn.answer.trim()
+      ) ||
+      nextStep === "select_crop_category" ||
+      nextStep === "select_plant_in_category" ||
+      nextStep === "enter_other_plant_name" ||
+      nextStep === "confirm_fuzzy_plant" ||
+      nextStep === "choose_topic_scope" ||
+      nextStep === "select_general_topic" && flowTurn.answer.includes("اختر الموضوع");
+
+    let finalInstantAnswer = flowTurn.answer;
+    const instantCitations: RetrievedCitation[] = [];
+
+    if (!skipVideoOnInstant) {
+      const matchedInstantVideos = findMatchingEbdaVideos(
+        effectiveUserMessage,
+        [],
+        flowTurn.next_flow_state || session.flow_state,
+        maxVideosForChannel
+      );
+      if (matchedInstantVideos.length > 0) {
+        for (const vid of matchedInstantVideos) {
+          instantCitations.push({
+            id: vid.id,
+            source: "فيديوهات قناة EBDA (يوتيوب)",
+            format: "VIDEO_CSV",
+            section: `${vid.topic} — ${vid.title}`,
+            source_type: "local_file",
+            text: `${vid.summary}\nالرابط: ${vid.url}`,
+            ingested_at: nowIso,
+            similarity: 0.96,
+          });
+        }
+        const videoBlock = formatEbdaVideosMarkdown(matchedInstantVideos, activeLanguage);
+        const formattedVideoBlock = formatMessageForChannel(videoBlock, session.channel, false);
+        const instantHasChoices = (flowTurn.quick_replies?.length || 0) > 0;
+        const channelCap =
+          session.channel === "whatsapp"
+            ? instantHasChoices
+              ? 1005
+              : 3950
+            : session.channel === "instagram"
+            ? 930
+            : session.channel === "messenger"
+            ? 1920
+            : 12000;
+        if (finalInstantAnswer.length + formattedVideoBlock.length + 2 <= channelCap) {
+          finalInstantAnswer = `${finalInstantAnswer.trim()}\n\n${formattedVideoBlock}`;
+        } else {
+          // Preserve full clickable YouTube URL inside strict channel budget
+          const budget = Math.max(120, channelCap - formattedVideoBlock.length - 6);
+          const trimmedBody =
+            finalInstantAnswer.length > budget
+              ? `${finalInstantAnswer.slice(0, budget).replace(/\s+\S*$/, "").trim()}…`
+              : finalInstantAnswer.trim();
+          finalInstantAnswer = formatMessageForChannel(
+            `${trimmedBody}\n\n${formattedVideoBlock}`,
+            session.channel,
+            false
+          );
+        }
+      }
     }
 
     const userMsg: ChatMessageRecord = {
@@ -1147,8 +1580,8 @@ async function generateAdvisorAnswer(
       message_id: `msg_${crypto.randomUUID().slice(0, 12)}`,
       session_id: session.session_id,
       role: "assistant",
-      content: flowTurn.answer,
-      citations: [],
+      content: finalInstantAnswer,
+      citations: instantCitations,
       latency_ms: Math.max(1, Date.now() - t0),
       model_used: "association-flow-engine",
       quick_replies: flowTurn.quick_replies,
@@ -1159,19 +1592,26 @@ async function generateAdvisorAnswer(
     session.messages.push(userMsg, assistantMsg);
     session.updated_at = assistantMsg.created_at;
     await saveAppState();
-    return { messageRecord: assistantMsg, citations: [] };
+    return { messageRecord: assistantMsg, citations: instantCitations };
   }
 
-  // 2. Database-grounded AI response using the 67-Plant CSV Database + Live Google Sheets Vector RAG
+  // 2. Database-grounded AI response using the 67-Plant CSV Database + EBDA Video Catalog + Live Google Sheets Vector RAG
   const matchedPlants = flowTurn.kind === "ai_with_db" ? flowTurn.matched_plants : [];
   const focusedDbContext = flowTurn.kind === "ai_with_db" ? flowTurn.focused_db_context : "";
   const deterministicFallback =
     flowTurn.kind === "ai_with_db" ? flowTurn.deterministic_fallback : flowTurn.answer;
 
-  const vectorHits = await retrieveRelevantChunks(effectiveUserMessage, 5);
+  const matchedVideos = findMatchingEbdaVideos(
+    effectiveUserMessage,
+    matchedPlants,
+    flowTurn.next_flow_state || session.flow_state,
+    maxVideosForChannel
+  );
+
+  const vectorHits = await retrieveRelevantChunks(effectiveUserMessage, 6);
   const citations: RetrievedCitation[] =
     matchedPlants.length > 0
-      ? vectorHits.filter((c) => c.format === "GOOGLE_SHEET").slice(0, 3)
+      ? vectorHits.filter((c) => c.format === "GOOGLE_SHEET" || c.text.includes("youtu")).slice(0, 3)
       : vectorHits.slice(0, 4);
 
   for (const matchedPlant of matchedPlants) {
@@ -1187,14 +1627,31 @@ async function generateAdvisorAnswer(
     });
   }
 
-  const supplementalSheetHits = citations.filter((c) => c.format !== "CSV_DATABASE").slice(0, 3);
-  const activeLanguage = session.language || session.flow_state?.language || "ar";
+  for (const vid of matchedVideos) {
+    if (!citations.some((c) => c.text.includes(vid.url))) {
+      citations.push({
+        id: vid.id,
+        source: "فيديوهات قناة EBDA (يوتيوب)",
+        format: "VIDEO_CSV",
+        section: `${vid.topic} — ${vid.title}`,
+        source_type: "local_file",
+        text: `${vid.summary}\nالرابط: ${vid.url}`,
+        ingested_at: nowIso,
+        similarity: 0.96,
+      });
+    }
+  }
+
+  const supplementalSheetHits = citations
+    .filter((c) => c.format !== "CSV_DATABASE" && c.format !== "VIDEO_CSV")
+    .slice(0, 3);
   let augmentedPrompt = buildAugmentedPrompt(
     effectiveUserMessage,
     supplementalSheetHits,
     focusedDbContext,
     session.channel,
-    activeLanguage
+    activeLanguage,
+    matchedVideos
   );
 
   if (hasImage) {
@@ -1319,6 +1776,35 @@ Untersuchen Sie das beigefügte Foto sorgfältig als erfahrener Bio-Agronom und 
       ? flowTurn.quick_replies
       : flowTurn.quick_replies;
 
+  // Deterministic video link guarantee: if relevant EBDA video exists (from query or diagnosed vision crop/pest) and Gemini didn't include a YouTube URL, attach cleanly
+  let aiMatchedVideos = matchedVideos;
+  if (!aiMatchedVideos.length && hasImage && answerText) {
+    aiMatchedVideos = findMatchingEbdaVideos(
+      `${effectiveUserMessage} ${answerText.slice(0, 320)}`,
+      matchedPlants,
+      undefined,
+      maxVideosForChannel
+    );
+    for (const vid of aiMatchedVideos) {
+      if (!citations.some((c) => c.text.includes(vid.url))) {
+        citations.push({
+          id: vid.id,
+          source: "فيديوهات قناة EBDA (يوتيوب)",
+          format: "VIDEO_CSV",
+          section: `${vid.topic} — ${vid.title}`,
+          source_type: "local_file",
+          text: `${vid.summary}\nالرابط: ${vid.url}`,
+          ingested_at: nowIso,
+          similarity: 0.94,
+        });
+      }
+    }
+  }
+  if (aiMatchedVideos.length > 0 && !/youtu\.?be/i.test(answerText)) {
+    const vidBlock = formatEbdaVideosMarkdown(aiMatchedVideos, activeLanguage);
+    answerText = `${answerText.trim()}\n\n${vidBlock}`;
+  }
+
   answerText = formatMessageForChannel(
     answerText,
     session.channel,
@@ -1363,9 +1849,12 @@ Untersuchen Sie das beigefügte Foto sorgfältig als erfahrener Bio-Agronom und 
 async function initPersistentStores(): Promise<void> {
   await fsp.mkdir(STORE_DIR, { recursive: true });
 
-  // Load the 67-crop database from the attached CSV immediately into RAM (< 20ms)
+  // Load the 67-crop database + 225 EBDA YouTube videos catalog immediately into RAM (< 20ms)
   plantsDatabase = loadAssociationPlantsDatabase(__dirname);
-  console.log(`Loaded ${plantsDatabase.length} crops into الجمعية المصرية للزراعة الحيوية database.`);
+  ebdaVideosCatalog = await loadEbdaVideosCatalog();
+  console.log(
+    `Loaded ${plantsDatabase.length} crops and ${ebdaVideosCatalog.length} EBDA videos into الجمعية المصرية للزراعة الحيوية database.`
+  );
 
   if (fs.existsSync(SESSION_STORE_FILE)) {
     try {
@@ -1490,6 +1979,7 @@ async function startServer() {
     res.json({
       status: "ok",
       crops_loaded: plantsDatabase.length,
+      videos_indexed: ebdaVideosCatalog.length,
       vector_chunks: vectorChunks.length,
       connected_sheets: appState.connected_sheets.length,
     });
@@ -1831,7 +2321,7 @@ async function startServer() {
       const buf = Buffer.from(String(contentBase64), "base64");
       await fsp.writeFile(destPath, buf);
       const stats = await syncLocalKnowledgeBase(false);
-      res.json({ status: "ingested", filename: safeName, ...stats });
+      res.json({ status: "ingested", filename: safeName, videos_indexed: ebdaVideosCatalog.length, ...stats });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : "فشل رفع الملف" });
     }
@@ -3024,6 +3514,8 @@ async function startServer() {
   }
   function formatWebMd(raw){
     var h = escHtml(raw);
+    h = h.replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#15803d;font-weight:600;text-decoration:underline;">$1</a>');
+    h = h.replace(/(^|[\\s>])(https?:\\/\\/[^\\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" dir="ltr" style="color:#15803d;text-decoration:underline;word-break:break-all;">$2</a>');
     h = h.replace(/^[ \\t]*#{1,4}[ \\t]+(.+)$/gm, '<div style="font-weight:700;color:#14532d;margin:6px 0 3px;">$1</div>');
     h = h.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>');
     h = h.replace(/^[ \\t]*[-•][ \\t]+(.+)$/gm, '<div style="padding-right:10px;margin:2px 0;">• $1</div>');

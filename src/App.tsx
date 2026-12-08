@@ -82,6 +82,27 @@ const OPENING_GREETING_BY_CHANNEL: Record<ChannelMode, string> = {
 
 
 
+function renderPlainWithLinks(text: string, linkClassName: string): React.ReactNode {
+  const parts = text.split(/(https?:\/\/[^\s<>"')]+)/g);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\//i.test(part)) {
+      return (
+        <a
+          key={idx}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          dir="ltr"
+          className={linkClassName}
+        >
+          {part}
+        </a>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 function renderWhatsAppFormattedText(rawText: string): React.ReactNode {
   const normalized = rawText.replace(/\*\*([^*\n]+)\*\*/g, "*$1*");
   const lines = normalized.split("\n");
@@ -91,25 +112,46 @@ function renderWhatsAppFormattedText(rawText: string): React.ReactNode {
         if (!line.trim()) {
           return <div key={lineIdx} className="h-1.5" />;
         }
-        const tokens = line.split(/(\*[^*\n]+\*|_[^_\n]+_)/g);
+        const urlSegments = line.split(/(https?:\/\/[^\s<>"')]+)/g);
         return (
           <div key={lineIdx} className="whitespace-pre-wrap">
-            {tokens.map((tok, tokIdx) => {
-              if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+            {urlSegments.map((seg, segIdx) => {
+              if (/^https?:\/\//i.test(seg)) {
                 return (
-                  <strong key={tokIdx} className="font-bold text-[#111B21]">
-                    {tok.slice(1, -1)}
-                  </strong>
+                  <a
+                    key={segIdx}
+                    href={seg}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="text-[#027eb5] underline break-all hover:text-[#015f8a]"
+                  >
+                    {seg}
+                  </a>
                 );
               }
-              if (tok.startsWith("_") && tok.endsWith("_") && tok.length > 2) {
-                return (
-                  <em key={tokIdx} className="italic text-[#54656F] text-xs">
-                    {tok.slice(1, -1)}
-                  </em>
-                );
-              }
-              return <React.Fragment key={tokIdx}>{tok}</React.Fragment>;
+              const tokens = seg.split(/(\*[^*\n]+\*|_[^_\n]+_)/g);
+              return (
+                <React.Fragment key={segIdx}>
+                  {tokens.map((tok, tokIdx) => {
+                    if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+                      return (
+                        <strong key={tokIdx} className="font-bold text-[#111B21]">
+                          {tok.slice(1, -1)}
+                        </strong>
+                      );
+                    }
+                    if (tok.startsWith("_") && tok.endsWith("_") && tok.length > 2) {
+                      return (
+                        <em key={tokIdx} className="italic text-[#54656F] text-xs">
+                          {tok.slice(1, -1)}
+                        </em>
+                      );
+                    }
+                    return <React.Fragment key={tokIdx}>{tok}</React.Fragment>;
+                  })}
+                </React.Fragment>
+              );
             })}
           </div>
         );
@@ -1298,13 +1340,30 @@ export default function App() {
     if (channel === "messenger" || channel === "instagram") {
       return (
         <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-[#050505]">
-          {rawContent}
+          {renderPlainWithLinks(rawContent, "text-[#0064D1] underline break-all hover:text-[#004ea3]")}
         </div>
       );
     }
     return (
       <div className="prose prose-sm max-w-none text-[#111B21] prose-p:my-1 prose-ul:my-1 prose-li:my-0.5 prose-headings:my-1.5 prose-headings:text-sm prose-headings:font-bold">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{rawContent}</ReactMarkdown>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            a: ({ href, children, ...props }) => (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#15803d] font-medium underline hover:text-[#166534]"
+                {...props}
+              >
+                {children}
+              </a>
+            ),
+          }}
+        >
+          {rawContent}
+        </ReactMarkdown>
       </div>
     );
   };
