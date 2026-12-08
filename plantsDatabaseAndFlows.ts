@@ -547,6 +547,17 @@ function smartTruncateAtBoundary(text: string, maxChars: number, footerNote: str
     }
   }
 
+  // Never leave a torn URL at the end of truncated output
+  const lastHttps = cut.lastIndexOf("http");
+  if (lastHttps !== -1 && !/\s/.test(cut.slice(lastHttps))) {
+    const lineStart = cut.lastIndexOf("\n", lastHttps);
+    if (lineStart > 40) {
+      cut = cut.slice(0, lineStart);
+    } else if (lastHttps > 40) {
+      cut = cut.slice(0, lastHttps).trim();
+    }
+  }
+
   // Ensure balanced single asterisks on the final line for WhatsApp
   const starCount = (cut.match(/\*/g) || []).length;
   if (starCount % 2 === 1) {
@@ -571,6 +582,8 @@ export function formatMessageForChannel(
 
   if (channel === "whatsapp") {
     let wa = trimmed
+      // Convert Markdown links [Label](https://...) to readable clickable URL format before parenthetical stripping
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1: $2")
       // Remove optional English parenthetical translations to avoid RTL/LTR bidi jumps & save space on WhatsApp mobile
       .replace(/\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)/g, "")
       // Convert Markdown headings ### Title -> *Title*
@@ -599,8 +612,10 @@ export function formatMessageForChannel(
   }
 
   if (channel === "messenger" || channel === "instagram") {
-    // Meta Messenger & Instagram DM do NOT parse Markdown (**bold**, *italic*, ###) — strip cleanly into crisp plain text!
+    // Meta Messenger & Instagram DM do NOT parse Markdown (**bold**, *italic*, ###, [label](url)) — flatten cleanly!
     const cleanSocial = trimmed
+      // Convert Markdown links [Label](https://...) -> Label: https://...
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1: $2")
       // Convert Markdown headings into ▪ section markers
       .replace(/^[ \t]*#{1,6}[ \t]+(.+)$/gm, "▪ $1")
       // Convert standalone **Header:** line into ▪ Header:

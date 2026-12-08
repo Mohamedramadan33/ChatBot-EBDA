@@ -67,7 +67,8 @@ def format_message_for_channel(
         return trimmed
 
     if channel == "whatsapp":
-        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", trimmed)
+        wa = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
+        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", wa)
         wa = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"*\1*", wa, flags=re.MULTILINE)
         wa = re.sub(r"^[ \t]*[-*][ \t]+", "• ", wa, flags=re.MULTILINE)
         wa = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", wa)
@@ -86,7 +87,8 @@ def format_message_for_channel(
         return wa
 
     if channel == "messenger":
-        fb = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"▪ \1", trimmed, flags=re.MULTILINE)
+        fb = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
+        fb = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"▪ \1", fb, flags=re.MULTILINE)
         fb = re.sub(r"^[ \t]*\*\*([^*\n]+)\*\*(:?)[ \t]*$", r"▪ \1\2", fb, flags=re.MULTILINE)
         fb = re.sub(r"^[ \t]*[-*][ \t]+\*\*([^*\n]+)\*\*", r"• \1", fb, flags=re.MULTILINE)
         fb = re.sub(r"^[ \t]*[-*][ \t]+", "• ", fb, flags=re.MULTILINE)
@@ -149,7 +151,7 @@ def build_rag_augmented_prompt(
         f"[القناة]: {channel.upper()}\n"
         f"[قاعدة تنسيق القناة]: {channel_rule}\n\n"
         f"[معطيات المزرعة]:\n{farm_block}\n\n"
-        f"[السجلات الزراعية المسترجعة من Google Sheets / ChromaDB]:\n{rag_block}\n\n"
+        f"[السجلات الزراعية وفيديوهات EBDA المسترجعة من Google Sheets / ChromaDB]:\n{rag_block}\n\n"
         f"[سؤال المستخدم]:\n{user_query.strip()}\n\n"
-        f"أجب باللغة العربية مباشرةً في نقاط منظمة ومختصرة ومبنية على السياق المسترجع أعلاه، بدون أي مقدمات ترحيبية وبدون أي كيماويات."
+        f"أجب باللغة العربية مباشرةً في نقاط منظمة ومختصرة ومبنية على السياق المسترجع أعلاه (وإذا احتوى السياق على روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، بدون أي مقدمات ترحيبية وبدون أي كيماويات."
     )

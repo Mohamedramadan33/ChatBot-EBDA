@@ -296,7 +296,24 @@ export const AdvisorConsoleView: React.FC<AdvisorConsoleViewProps> = ({
 
                 {/* Markdown Content */}
                 <div className="prose prose-sm max-w-none text-[#18181B] prose-headings:font-semibold prose-headings:text-[#18181B] prose-p:leading-relaxed prose-li:my-0.5 prose-table:text-xs prose-th:bg-[#FAF9F6] prose-th:px-3 prose-th:py-2 prose-td:px-3 prose-td:py-2 prose-td:border-t prose-td:border-[#E5E5E0]">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={{
+                      a: ({ href, children, ...props }) => (
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#15803d] font-medium underline hover:text-[#166534]"
+                          {...props}
+                        >
+                          {children}
+                        </a>
+                      ),
+                    }}
+                  >
+                    {msg.content}
+                  </ReactMarkdown>
                 </div>
 
                 {/* Expandable RAG Chunks Drawer */}
