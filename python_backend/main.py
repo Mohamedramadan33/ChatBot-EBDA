@@ -62,6 +62,11 @@ def _build_genai_client() -> genai.Client | None:
 
 genai_client = _build_genai_client()
 rag_pipeline = AgronomyRAGPipeline(genai_client=genai_client)
+
+# Set when the model was asked and refused (bad key, quota, model not found). The answer
+# then falls back to the extractive path, and /api/health says why instead of claiming
+# generation is fine.
+GENERATION_ERROR: str | None = None
 store = SessionAndFeedbackStore()
 registrations = RegistrationStore()
 
@@ -140,7 +145,9 @@ class VectorQueryRequest(BaseModel):
 
 
 def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) -> str:
-    """Call Gemini, tolerating transient model unavailability. Returns "" when unavailable."""
+    """Call Gemini. Any failure falls back to the extractive answer, and the reason is
+    kept in GENERATION_ERROR so the failure is visible rather than papered over."""
+    global GENERATION_ERROR
     if genai_client is None:
         return ""
     contents = [*history, types.Content(role="user", parts=[*image_parts, types.Part.from_text(text=prompt)])]
@@ -154,13 +161,14 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
             )
             text = (response.text or "").strip()
             if text:
+                GENERATION_ERROR = None
                 return text
         except Exception as exc:
+            # A rejected key, a quota, a retired model: the turn still has to answer.
             last_error = exc
-            message = str(exc)
-            if not any(code in message for code in ("503", "UNAVAILABLE", "429", "404", "NOT_FOUND")):
-                raise
+            logger.warning("Generation failed on %s: %s", candidate_model, exc)
     if last_error:
+        GENERATION_ERROR = f"{type(last_error).__name__}: {last_error}"[:400]
         logger.error("Generation failed on every candidate model: %s", last_error)
     return ""
 
@@ -364,6 +372,7 @@ async def health_check() -> dict[str, Any]:
         "generation_model": settings.generation_model,
         "embedding_model": settings.embedding_model,
         "generation_ready": genai_client is not None,
+        "generation_error": GENERATION_ERROR,
         "retrieval": rag_pipeline.status(),
         "webhooks_ready": all(settings.webhook_readiness().values()),
         "missing_webhook_secrets": settings.missing_webhook_secrets(),
