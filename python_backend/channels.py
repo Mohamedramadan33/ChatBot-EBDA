@@ -1,11 +1,44 @@
-"""Multi-Channel Webhook Adapters for WhatsApp Business API, Facebook Messenger, and Web Widget."""
+"""Multi-Channel Webhook Adapters for WhatsApp Business API, Facebook Messenger, and Web Widget.
+
+Every POST webhook now has to prove it came from Meta: the payload signature is checked
+with META_APP_SECRET before anything is parsed, and both the signature check and the GET
+verification handshake fail closed when their secret is unset. Previously the POST
+handlers trusted any payload, and the verification tokens had guessable defaults
+committed to the repo (`agripulse_wa_verify_2026`), so anyone could post messages as a
+farmer or complete the handshake.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
 from typing import Any
+
 import httpx
-from fastapi import HTTPException, Query, Request
+from fastapi import HTTPException
 from fastapi.responses import PlainTextResponse
 
 from .config import settings
 from .persona import format_message_for_channel, shorten_choice_title
+
+SIGNATURE_HEADER = "x-hub-signature-256"
+
+
+def verify_meta_signature(raw_body: bytes, signature_header: str | None, app_secret: str) -> None:
+    """Validate Meta's X-Hub-Signature-256 over the raw request body. Fails closed."""
+    if not app_secret:
+        raise HTTPException(
+            status_code=503,
+            detail="META_APP_SECRET is not configured; refusing to process unverified webhook traffic.",
+        )
+    if not signature_header:
+        raise HTTPException(status_code=403, detail="Missing x-hub-signature-256 header.")
+    algorithm, _, provided = signature_header.partition("=")
+    if algorithm.strip().lower() != "sha256" or not provided:
+        raise HTTPException(status_code=403, detail="Unsupported webhook signature format.")
+    expected = hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, provided.strip()):
+        raise HTTPException(status_code=403, detail="Invalid x-hub-signature-256.")
 
 
 def verify_meta_webhook(
@@ -14,8 +47,13 @@ def verify_meta_webhook(
     challenge: str | None,
     expected_token: str,
 ) -> PlainTextResponse:
-    """Shared GET webhook verification handshake for Meta WhatsApp Cloud API & Messenger."""
-    if mode == "subscribe" and token == expected_token and challenge is not None:
+    """Shared GET webhook verification handshake. Fails closed when no token is configured."""
+    if not expected_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Webhook verification token is not configured; the handshake is refused.",
+        )
+    if mode == "subscribe" and token and challenge is not None and hmac.compare_digest(token, expected_token):
         return PlainTextResponse(content=challenge, status_code=200)
     raise HTTPException(status_code=403, detail="Webhook verification token mismatch.")
 
@@ -198,3 +236,10 @@ async def dispatch_messenger_reply(
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.post(url, params=params, json=outbound_body)
         return {"dispatched": resp.is_success, "status_code": resp.status_code, "graph_payload": outbound_body}
+
+
+def parse_payload(raw_body: bytes) -> dict[str, Any]:
+    try:
+        return json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Webhook payload is not valid JSON.") from exc

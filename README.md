@@ -31,3 +31,32 @@ short_description: AgriPulse RAG Chatbot for EBDA
 - `WHATSAPP_PHONE_ID`
 - `PAGE_ACCESS_TOKEN`
 - `META_APP_SECRET`
+
+---
+
+## حالة الريبو: تلات تطبيقات، واحد هو المعتمد
+
+الريبو فيه تلات نسخ كاملة من نفس البوت:
+
+| الملف | الحالة |
+| --- | --- |
+| `python_backend/` | **النسخة المعتمدة** — تقطيع على المحاور السبعة، استرجاع هجين، إسناد بالمصدر، مجموعة تقييم، وتحقق من توقيع ويب هوك ميتا. شوف `python_backend/README.md`. |
+| `app.py` | نسخة Gradio القديمة اللي بيشاور عليها `app_file` فوق. متسابة زي ما هي. |
+| `server.ts` + `src/` | نسخة TypeScript بمخزن متجهات وهمي في JSON. متسابة زي ما هي. |
+
+أي إصلاح في `python_backend` مش بيتطبق تلقائياً على التنتين التانيين، والعكس.
+
+### البيانات مش بتتخزن في الريبو
+
+ملفات الجمعية في `data/` لازم تتحمل وقت التشغيل من مكان خاص (`DATA_DIR`). شوف `data/README.md`.
+وفي فحص بيمنع رفع أي ملف بيانات أو `.env` أو مفتاح:
+
+```bash
+python3 python_backend/scripts/check_no_private_data.py
+```
+
+### قبل أي نشر
+
+`github/workflows/sync.yml` بيعمل force push للريبو كله (بالبيانات) على Hugging Face Space عام
+مع كل push على `main`. اتضاف له خطوة بتمنع النشر لو فيه بيانات خاصة متتبعة، لكن الأفضل تحدده
+أو تشيله بعد تنضيف التاريخ.

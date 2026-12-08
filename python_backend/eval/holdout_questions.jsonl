@@ -1,0 +1,18 @@
+{"question": "عايز أعرف الطماطم بتحب جو عامل ازاي", "expected_crop": "الطماطم", "expected_axis": "environment", "expected_source": "association_plants_database.csv"}
+{"question": "الكاموميل بيتحط في المشتل امتى وبكام؟", "expected_crop": "الكاموميل", "expected_axis": "seeds", "expected_source": "association_plants_database.csv"}
+{"question": "الفدان من الكلانديولا بياخد كام متر مكعب مياه؟", "expected_crop": "الكلانديولا", "expected_axis": "irrigation", "expected_source": "association_plants_database.csv"}
+{"question": "القمح بعد ما أزرعه بكم يوم أديله رية المحاياة؟", "expected_crop": "القمح", "expected_axis": "irrigation", "expected_source": "association_plants_database.csv"}
+{"question": "المورينجا بتتقطع امتى من فوق الأرض؟", "expected_crop": "المورينجا", "expected_axis": "harvest", "expected_source": "association_plants_database.csv"}
+{"question": "الكزبرة بترش بإيه للحشرات الثاقبة الماصة؟", "expected_crop": "الكزبرة", "expected_axis": "pest_control", "expected_source": "association_plants_database.csv"}
+{"question": "الفول البلدي بيتلقح بالعقدين ازاي؟", "expected_crop": "الفول البلدي", "expected_axis": "fertilization", "expected_source": "association_plants_database.csv"}
+{"question": "حبة البركة بتتسمد بالكمبوست امتى؟", "expected_crop": "حبة البركة", "expected_axis": "fertilization", "expected_source": "association_plants_database.csv"}
+{"question": "الكراوية بتتحصد ازاي وامتى", "expected_crop": "الكراوية", "expected_axis": "harvest", "expected_source": "association_plants_database.csv"}
+{"question": "الكاموميل بيتجفف فين بعد الجمع؟", "expected_crop": "الكاموميل", "expected_axis": "post_harvest", "expected_source": "association_plants_database.csv"}
+{"question": "البطاطس محتاجة تربة نوعها ايه", "expected_crop": "البطاطس", "expected_axis": "environment", "expected_source": "association_plants_database.csv"}
+{"question": "النعناع بيتسقى بالغمر ولا بالتنقيط؟", "expected_crop": "النعناع", "expected_axis": "irrigation", "expected_source": "association_plants_database.csv"}
+{"question": "الفراولة الافات اللي بتصيبها ايه", "expected_crop": "فراولة", "expected_axis": "pest_control", "expected_source": "association_plants_database.csv"}
+{"question": "الذرة كمية البذور في الفدان قد ايه", "expected_crop": "الذرة", "expected_axis": "seeds", "expected_source": "association_plants_database.csv"}
+{"question": "الينسون بعد الحصاد بيتحط فين؟", "expected_crop": "الينسون", "expected_axis": "post_harvest", "expected_source": "association_plants_database.csv"}
+{"question": "البصل بينقل الشتلة امتى للأرض؟", "expected_crop": "البصل", "expected_behavior": "refuse"}
+{"question": "الثوم بيتخزن ازاي بعد الحصاد؟", "expected_crop": "الثوم", "expected_behavior": "refuse"}
+{"question": "الجزر بيكافح الحشائش ازاي من غير مبيدات؟", "expected_crop": "الجزر", "expected_axis": "pest_control", "expected_source": "association_plants_database.csv"}
