@@ -18,7 +18,7 @@ def _env(name: str, default: str = "") -> str:
 class Settings:
     # Engine & free-tier models
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
-    generation_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash"))
+    generation_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-3.5-flash-lite"))
     embedding_model: str = field(
         default_factory=lambda: _env("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
     )

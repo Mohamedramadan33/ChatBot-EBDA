@@ -31,6 +31,7 @@ import uvicorn
 from fastapi import FastAPI
 from PIL import Image
 
+from python_backend import main as backend
 from python_backend.config import settings
 from python_backend.main import (
     VOICE_NOTE_UNREADABLE,
@@ -438,6 +439,8 @@ def health() -> dict[str, Any]:
         "chunks": BOOT.get("chunks_upserted"),
         "files": BOOT.get("files_processed"),
         "gemini_configured": settings.has_gemini(),
+        "generation_model": settings.generation_model,
+        "generation_error": backend.GENERATION_ERROR,
         "retrieval": rag_pipeline.status(),
     }
 
