@@ -27,6 +27,8 @@ from .channels import (
 )
 from .config import settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
+from .idempotency import is_duplicate
+from .media import download_url_bytes, download_whatsapp_media, transcribe_audio
 from .persona import (
     ADVISOR_SYSTEM_INSTRUCTION,
     build_rag_augmented_prompt,
@@ -36,6 +38,8 @@ from .rag_pipeline import AgronomyRAGPipeline
 from .registration import RegistrationStore
 from .router import menu_text, route_message
 from .session_store import SessionAndFeedbackStore
+from .vision import VISION_FALLBACK_ANSWER, VISION_QUERY_PLACEHOLDER, vision_prompt_suffix
+from .weather_advisory import spray_and_irrigation_advisory
 
 logger = logging.getLogger("agripulse")
 
@@ -236,7 +240,7 @@ async def run_advisor_turn(
         }
 
     # 3. Retrieval is the entry point for the question itself.
-    query = text or "فحص وتشخيص صورة نبات مرفقة"
+    query = text or VISION_QUERY_PLACEHOLDER
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
     history = store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
     prompt = build_rag_augmented_prompt(
@@ -251,16 +255,13 @@ async def run_advisor_turn(
         clean_b64 = re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip()
         try:
             image_parts.append(types.Part.from_bytes(data=base64.b64decode(clean_b64), mime_type=image_mime))
-            prompt += (
-                "\n\n[صورة نبات مرفقة]: حدد المحصول وشخص الحالة، "
-                "واسند أي معلومة زراعية للسجلات المسترجعة أعلاه فقط."
-            )
+            prompt += vision_prompt_suffix()
         except Exception:
             logger.warning("Could not decode the attached image; continuing without it.")
 
     raw_answer = _generate_answer(prompt, history, image_parts)
     if not raw_answer:
-        raw_answer = _extractive_answer(retrieved)
+        raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved)
 
     finalized = finalize_answer(raw_answer, retrieved, channel=channel)
     answer_text = format_message_for_channel(finalized["answer"], channel=channel)
@@ -342,6 +343,76 @@ async def widget_chat_endpoint(req: ChatRequest) -> dict[str, Any]:
     )
 
 
+async def _resolve_channel_media(event: dict[str, Any]) -> tuple[bytes | None, str]:
+    """Fetch whatever a farmer attached, whichever channel and whichever shape it arrived in."""
+    default_mime = str(event.get("mime_type") or "image/jpeg")
+    if event.get("media_b64"):
+        try:
+            return base64.b64decode(re.sub(r"^data:[^;]+;base64,", "", str(event["media_b64"]))), default_mime
+        except Exception as exc:
+            logger.warning("Could not decode inline media: %s", exc)
+            return None, default_mime
+    if event.get("media_id"):
+        return await download_whatsapp_media(str(event["media_id"]))
+    if event.get("media_url"):
+        return await download_url_bytes(str(event["media_url"]))
+    return None, default_mime
+
+
+VOICE_NOTE_UNREADABLE = (
+    "وصلت رسالتك الصوتية، لكن تعذر تفريغها الآن. "
+    "اكتب سؤالك نصاً وأنا أجاوبك من ملفات الجمعية."
+)
+
+
+async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, Any]:
+    """Turn one inbound event - text, photo, voice note or shared location - into one answer."""
+    kind = str(event.get("kind") or "text")
+    base = {
+        "session_id": event["session_id"],
+        "channel": channel,
+        "citations": [],
+        "has_evidence": False,
+    }
+
+    if kind == "location":
+        answer = await spray_and_irrigation_advisory(
+            float(event["latitude"]),
+            float(event["longitude"]),
+            str(event.get("location_label") or "موقع مزرعتك"),
+            channel,
+        )
+        return {**base, "route": "weather", "answer": answer}
+
+    text = str(event.get("text") or "")
+    image_base64: str | None = None
+    image_mime = str(event.get("mime_type") or "image/jpeg")
+
+    if kind == "image":
+        media, media_mime = await _resolve_channel_media(event)
+        if media:
+            image_base64 = base64.b64encode(media).decode("ascii")
+            image_mime = media_mime
+    elif kind == "audio":
+        media, audio_mime = await _resolve_channel_media(event)
+        text = await transcribe_audio(media or b"", audio_mime, client=genai_client)
+        if not text:
+            return {
+                **base,
+                "route": "audio",
+                "answer": format_message_for_channel(VOICE_NOTE_UNREADABLE, channel),
+            }
+
+    return await run_advisor_turn(
+        session_id=event["session_id"],
+        user_message=text,
+        channel=channel,
+        external_user_id=event["external_user_id"],
+        image_base64=image_base64,
+        image_mime=image_mime,
+    )
+
+
 @app.get("/webhooks/whatsapp")
 async def whatsapp_verify(
     hub_mode: str | None = Query(default=None, alias="hub.mode"),
@@ -358,13 +429,12 @@ async def whatsapp_inbound(request: Request, x_hub_signature_256: str | None = H
     payload = parse_payload(raw_body)
     results = []
     for event in parse_whatsapp_inbound(payload):
-        turn = await run_advisor_turn(
-            session_id=event["session_id"],
-            user_message=event["text"],
-            channel="whatsapp",
-            external_user_id=event["external_user_id"],
+        if is_duplicate(f"wa:{event.get('message_id', '')}"):
+            continue
+        turn = await _run_channel_event(event, channel="whatsapp")
+        delivery = await dispatch_whatsapp_reply(
+            event["external_user_id"], turn["answer"], turn.get("quick_replies")
         )
-        delivery = await dispatch_whatsapp_reply(event["external_user_id"], turn["answer"])
         results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
@@ -385,13 +455,12 @@ async def messenger_inbound(request: Request, x_hub_signature_256: str | None = 
     payload = parse_payload(raw_body)
     results = []
     for event in parse_messenger_inbound(payload):
-        turn = await run_advisor_turn(
-            session_id=event["session_id"],
-            user_message=event["text"],
-            channel="messenger",
-            external_user_id=event["external_user_id"],
+        if is_duplicate(f"fb:{event.get('message_id', '')}"):
+            continue
+        turn = await _run_channel_event(event, channel="messenger")
+        delivery = await dispatch_messenger_reply(
+            event["external_user_id"], turn["answer"], turn.get("quick_replies")
         )
-        delivery = await dispatch_messenger_reply(event["external_user_id"], turn["answer"])
         results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
