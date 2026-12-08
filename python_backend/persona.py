@@ -40,23 +40,30 @@ CHOICE_SHORT_MAP_20: dict[str, str] = {
 }
 
 
-def shorten_choice_title(label: str, max_len: int = 20) -> str:
-    clean = re.sub(r"\s+", " ", (label or "")).strip()
+def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
+    clean = re.sub(r"\s+", " ", (raw_label or "")).strip()
     if len(clean) <= max_len:
         return clean
+    if max_len <= 20 and clean in CHOICE_SHORT_MAP_20 and len(CHOICE_SHORT_MAP_20[clean]) <= max_len:
+        return CHOICE_SHORT_MAP_20[clean]
+    if max_len <= 24 and clean in CHOICE_SHORT_MAP_24 and len(CHOICE_SHORT_MAP_24[clean]) <= max_len:
+        return CHOICE_SHORT_MAP_24[clean]
     if clean in CHOICE_SHORT_MAP_20 and len(CHOICE_SHORT_MAP_20[clean]) <= max_len:
         return CHOICE_SHORT_MAP_20[clean]
-    no_parens = re.sub(r"\s*\([^)]*\)", "", clean).strip()
-    if 4 <= len(no_parens) <= max_len:
-        return no_parens
-    src = no_parens if len(no_parens) >= 4 else clean
-    budget = max(4, max_len - 1)
-    chunk = src[: budget + 1]
-    space_idx = chunk.rfind(" ")
-    if space_idx >= max_len // 2:
-        return chunk[:space_idx].rstrip("،,:.-؟?") + "…"
-    return src[:budget].strip() + "…"
 
+    without_parens = re.sub(r"\s*\([^)]*\)", "", clean).strip()
+    if 4 <= len(without_parens) <= max_len:
+        return without_parens
+    src = without_parens if len(without_parens) >= 4 else clean
+    if len(src) <= max_len:
+        return src
+
+    budget = max(4, max_len - 1)
+    piece = src[: budget + 1]
+    last_space = piece.rfind(" ")
+    if last_space >= int(max_len * 0.45):
+        return piece[:last_space].rstrip("،,:.-؟?") + "…"
+    return src[:budget].strip() + "…"
 
 def format_message_for_channel(
     raw_text: str,
@@ -172,3 +179,204 @@ def build_rag_augmented_prompt(
         "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
         "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
     )
+
+CHOICE_SHORT_MAP_20: dict[str, str] = {
+    "تسجيل في الجمعية (EBDA)": "تسجيل بالجمعية",
+    "عن الجمعية واقتصاد المحبة": "عن الجمعية والمحبة",
+    "موضوعات الزراعة العضوية": "موضوعات العضوية",
+    "الأسئلة الشائعة (FAQs)": "الأسئلة الشائعة",
+    "هل توجد مشكلة في محصول؟": "مشكلة في محصول؟",
+    "ترشيح أنسب محصول لأرضي": "ترشيح محصول لأرضي",
+    "دليل زراعة محصول كامل": "دليل زراعة محصول",
+    "أخرى (سؤال آخر)": "أخرى (سؤال آخر)",
+    "أخرى (نبات غير موجود)": "نبات آخر غير موجود",
+    "أخرى (سؤال آخر عن المحصول)": "سؤال آخر عن المحصول",
+    "أخرى (محصول أو سؤال آخر)": "محصول أو سؤال آخر",
+    "إرشادات عامة للزراعة العضوية": "إرشادات عضوية عامة",
+    "توصيات موضوعات لمحصول محدد": "توصيات لمحصول محدد",
+    "تطبيق هذا الموضوع على محصول محدد": "تطبيق على محصول",
+    "رجوع للموضوعات العامة": "الموضوعات العامة",
+    "شهادة اقتصاد المحبة وشهادات الكربون": "اقتصاد المحبة EoL",
+    "التدريبات العملية للمزارعين": "تدريبات المزارعين",
+    "كيف يستفيد المزارع من الجمعية؟": "فوائد الانضمام",
+    "قواعد الزراعة الحيوية وديميتر": "قواعد ديميتر",
+    "إزاي أسوق المنتجات العضوية والحيوية؟": "تسويق المنتج العضوي",
+    "عرض باقي الأسئلة الشائعة (7–11)": "باقي الأسئلة (7-11)",
+    "رجوع للأسئلة الشائعة (1–6)": "الأسئلة (1-6)",
+    "عرض باقي محاصيل القسم": "باقي محاصيل القسم",
+    "الرجوع لأول القسم": "أول القسم",
+    "رجوع لأقسام المحاصيل": "أقسام المحاصيل",
+    "قسم النباتات الطبية والعطرية": "طبية وعطرية",
+    "قسم المحاصيل الحقلية": "محاصيل حقلية",
+    "قسم أشجار الفاكهة": "أشجار الفاكهة",
+    "قسم المحاصيل الزيتية والجذرية": "زيتية وجذرية",
+    "إصابة حشرية في المحصول": "إصابة حشرية",
+    "إصابة فطرية أو أعفان": "فطريات أو أعفان",
+    "ضعف نمو أو تسميد حيوي": "ضعف نمو أو تسميد",
+    "مشكلة في الري أو الملوحة": "الري أو الملوحة",
+    "مشكلة حشائش في الأرض": "مشكلة الحشائش",
+    "1. الاحتياجات البيئية": "1. البيئة والتربة",
+    "2. البذور والزراعة وتجهيز الأرض": "2. البذور والزراعة",
+    "3. الري والاحتياجات المائية والملوحة": "3. الري والملوحة",
+    "4. التسميد والكمبوست وأماكن الشراء": "4. التسميد الحيوي",
+    "5. المكافحة الحيوية والحشائش": "5. المكافحة الحيوية",
+    "6. الحصاد (الطرق والمواعيد)": "6. طرق الحصاد",
+    "7. معاملات ما بعد الحصاد والتسويق": "7. ما بعد الحصاد",
+    "تأكيد وإرسال التسجيل": "تأكيد التسجيل",
+    "رجوع لتعديل المساحة والري": "تعديل المساحة",
+    "رجوع لتعديل التليفون": "تعديل التليفون",
+    "رجوع لتعديل المحافظة": "تعديل المحافظة",
+    "رجوع لتعديل المحاصيل": "تعديل المحاصيل",
+    "رجوع لأقاليم المحافظات": "أقاليم المحافظات",
+    "إعادة اختيار المحافظة": "تغيير المحافظة",
+    "أقل من 5 فدان - ري غمر": "أقل من 5ف (غمر)",
+    "أقل من 5 فدان - ري تنقيط": "أقل من 5ف (تنقيط)",
+    "5 إلى 15 فدان - ري تنقيط": "5-15 فدان (تنقيط)",
+    "أكثر من 15 فدان - تنقيط أو رش": "أكثر من 15 فدان",
+    "أرض جديدة تحت التجهيز": "أرض تحت التجهيز",
+    "أخرى (اكتب المساحة والري)": "أخرى (اكتب المساحة)",
+    "شامل (نصائح + تدريبات + متابعة)": "دعم وتدريب شامل",
+    "حضور تدريبات عملية للمزارعين": "تدريبات عملية",
+    "نصائح وإرشاد زراعي حيوي": "إرشاد زراعي حيوي",
+    "تحويل الأرض للزراعة الحيوية": "تحويل للحيوية",
+}
+
+CHOICE_SHORT_MAP_24: dict[str, str] = {
+    "عن الجمعية واقتصاد المحبة": "عن الجمعية والمحبة",
+    "أخرى (سؤال آخر عن المحصول)": "سؤال آخر عن المحصول",
+    "إرشادات عامة للزراعة العضوية": "إرشادات عضوية عامة",
+    "تطبيق هذا الموضوع على محصول محدد": "تطبيق على محصول محدد",
+    "شهادة اقتصاد المحبة وشهادات الكربون": "اقتصاد المحبة والكربون",
+    "التدريبات العملية للمزارعين": "تدريبات عملية للمزارعين",
+    "كيف يستفيد المزارع من الجمعية؟": "كيف يستفيد المزارع؟",
+    "قواعد الزراعة الحيوية وديميتر": "قواعد الحيوية وديميتر",
+    "إزاي أسوق المنتجات العضوية والحيوية؟": "تسويق المنتجات العضوية",
+    "عرض باقي الأسئلة الشائعة (7–11)": "باقي الأسئلة (7–11)",
+    "رجوع للأسئلة الشائعة (1–6)": "الأسئلة الشائعة (1–6)",
+    "قسم النباتات الطبية والعطرية": "النباتات الطبية والعطرية",
+    "قسم المحاصيل الزيتية والجذرية": "المحاصيل الزيتية والجذرية",
+    "2. البذور والزراعة وتجهيز الأرض": "2. البذور وتجهيز الأرض",
+    "3. الري والاحتياجات المائية والملوحة": "3. الري والملوحة والمياه",
+    "4. التسميد والكمبوست وأماكن الشراء": "4. التسميد والكمبوست",
+    "5. المكافحة الحيوية والحشائش": "5. المكافحة والحشائش",
+    "7. معاملات ما بعد الحصاد والتسويق": "7. ما بعد الحصاد والتسويق",
+    "أكثر من 15 فدان - تنقيط أو رش": "أكثر من 15ف تنقيط/رش",
+    "شامل (نصائح + تدريبات + متابعة)": "شامل (نصائح وتدريبات)",
+}
+
+
+
+def get_choice_icon(label: str) -> str:
+    clean = (label or "").strip().lower()
+    if not clean:
+        return "🌱"
+    if clean[0] in ("🇪", "🇬", "🇩", "🌐", "📷"):
+        return clean[0]
+    if "رئيسية" in clean or "main menu" in clean or "hauptmenü" in clean:
+        return "🏠"
+    if "رجوع" in clean or "back" in clean or "zurück" in clean:
+        return "↩️"
+    if "تعديل" in clean:
+        return "✏️"
+    if "تأكيد" in clean or clean.startswith("نعم"):
+        return "✅"
+    if "تسجيل" in clean or "register" in clean or "registrierung" in clean:
+        return "📝"
+    if "موضوعات" in clean or "topics" in clean or "themen" in clean:
+        return "📚"
+    if "أسئلة" in clean or "faq" in clean or "fragen" in clean:
+        return "❓"
+    if "مشكلة" in clean or "إصابة" in clean or "problem" in clean:
+        return "🔍"
+    if "ترشيح" in clean or "recommend" in clean or "empfehlen" in clean:
+        return "🧭"
+    if "دليل" in clean or "guide" in clean or "leitfaden" in clean:
+        return "📖"
+    if "صورة" in clean or "photo" in clean or "foto" in clean:
+        return "📷"
+    if "أخرى" in clean or "other" in clean or "andere" in clean:
+        return "💬"
+    return "🌱"
+
+
+
+def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
+    clean = re.sub(r"\s+", " ", (raw_label or "")).strip()
+    if len(clean) <= max_len:
+        return clean
+    if max_len <= 20 and clean in CHOICE_SHORT_MAP_20 and len(CHOICE_SHORT_MAP_20[clean]) <= max_len:
+        return CHOICE_SHORT_MAP_20[clean]
+    if max_len <= 24 and clean in CHOICE_SHORT_MAP_24 and len(CHOICE_SHORT_MAP_24[clean]) <= max_len:
+        return CHOICE_SHORT_MAP_24[clean]
+    if clean in CHOICE_SHORT_MAP_20 and len(CHOICE_SHORT_MAP_20[clean]) <= max_len:
+        return CHOICE_SHORT_MAP_20[clean]
+
+    without_parens = re.sub(r"\s*\([^)]*\)", "", clean).strip()
+    if 4 <= len(without_parens) <= max_len:
+        return without_parens
+    src = without_parens if len(without_parens) >= 4 else clean
+    if len(src) <= max_len:
+        return src
+
+    budget = max(4, max_len - 1)
+    piece = src[: budget + 1]
+    last_space = piece.rfind(" ")
+    if last_space >= int(max_len * 0.45):
+        return piece[:last_space].rstrip("،,:.-؟?") + "…"
+    return src[:budget].strip() + "…"
+
+
+
+def ensure_unique_short_titles(labels: list[str], max_len: int, with_icon: bool = True) -> list[str]:
+    used: set[str] = set()
+    out: list[str] = []
+    for idx, label in enumerate(labels):
+        if with_icon:
+            icon = get_choice_icon(label)
+            short = f"{icon} {shorten_choice_title(label, max(4, max_len - 2))}"
+        else:
+            short = shorten_choice_title(label, max_len)
+        short = short[:max_len].strip()
+        if short in used:
+            suffix = f" {idx + 1}"
+            short = short[: max(2, max_len - len(suffix))].strip() + suffix
+        used.add(short)
+        out.append(short)
+    return out
+
+
+
+def split_message_chunks(text: str, max_chars: int) -> list[str]:
+    """Split long replies safely across WhatsApp (3800) or Messenger (1900) limits without losing dosages."""
+    clean = (text or "").strip()
+    if not clean:
+        return []
+    if len(clean) <= max_chars:
+        return [clean]
+
+    chunks: list[str] = []
+    remaining = clean
+    while remaining:
+        if len(remaining) <= max_chars:
+            chunks.append(remaining.strip())
+            break
+        window = remaining[:max_chars]
+        split_at = window.rfind("\n\n")
+        if split_at < int(max_chars * 0.45):
+            split_at = window.rfind("\n")
+        if split_at < int(max_chars * 0.45):
+            for punct in (". ", "، ", "؛ "):
+                idx = window.rfind(punct)
+                if idx >= int(max_chars * 0.45):
+                    split_at = idx + 1
+                    break
+        if split_at < int(max_chars * 0.4):
+            space_idx = window.rfind(" ")
+            split_at = space_idx if space_idx > 40 else max_chars
+
+        part = remaining[:split_at].strip()
+        if part.count("*") % 2 == 1:
+            part += "*"
+        chunks.append(part)
+        remaining = remaining[split_at:].strip()
+    return [c for c in chunks if c]
