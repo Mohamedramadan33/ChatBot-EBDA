@@ -152,7 +152,17 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
         return ""
     contents = [*history, types.Content(role="user", parts=[*image_parts, types.Part.from_text(text=prompt)])]
     last_error: Exception | None = None
-    for candidate_model in (settings.generation_model, "gemini-2.0-flash"):
+    # Models retire: gemini-2.5-flash and gemini-2.0-flash now answer 404 for a new key, so
+    # the fallbacks are live flash models the key can actually see (client.models.list()).
+    # Measured on a real key: gemini-3.8-flash took ~38 s per answer and returned 503 once;
+    # gemini-3.5-flash-lite answered the same question in ~1.1 s with the same citations.
+    candidates = (
+        settings.generation_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+    )
+    for candidate_model in dict.fromkeys(candidates):
         try:
             response = genai_client.models.generate_content(
                 model=candidate_model,
