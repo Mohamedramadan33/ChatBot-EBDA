@@ -181,8 +181,14 @@ async def run_advisor_turn(
     context_patch: dict[str, Any] | None = None,
     image_base64: str | None = None,
     image_mime: str = "image/jpeg",
+    present_options: bool = True,
 ) -> dict[str, Any]:
-    """One conversational turn: retrieval first, flow only for explicit navigation/registration."""
+    """One conversational turn: retrieval first, flow only for explicit navigation/registration.
+
+    `present_options=False` keeps the guided flow out of the turn entirely: no menu text,
+    no quick replies. A message that would have opened a menu falls through to retrieval,
+    so a bare crop name gets an answer (or an honest refusal) instead of a list of choices.
+    """
     started = time.perf_counter()
     session = store.get_or_create_session(session_id, channel=channel, external_user_id=external_user_id)
     if context_patch:
@@ -212,7 +218,7 @@ async def run_advisor_turn(
 
     # 2. Explicit navigation / registration start. Everything else goes to retrieval.
     route = route_message(text) if (text and not has_image) else None
-    if route is not None and route.kind == "navigation":
+    if route is not None and route.kind == "navigation" and present_options:
         answer = format_message_for_channel(menu_text(), channel=channel)
         store.append_message(session_id=session_id, role="user", content=text)
         assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
@@ -257,7 +263,10 @@ async def run_advisor_turn(
             has_prior_messages=bool(store.get_genai_history(session_id, max_turns=1)),
         )
         _flow_states[session_id] = flow_turn.get("next_flow_state") or {}
-        if flow_turn.get("kind") == "instant":
+        # A flow turn that carries quick replies is a menu. When options are switched off
+        # the menu is never shown, so the message drops through to retrieval instead.
+        offers_menu = bool(flow_turn.get("quick_replies"))
+        if flow_turn.get("kind") == "instant" and (present_options or not offers_menu):
             answer = format_message_for_channel(str(flow_turn.get("answer") or ""), channel)
             store.append_message(session_id=session_id, role="user", content=text)
             assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
@@ -267,7 +276,7 @@ async def run_advisor_turn(
                 "route": "flow",
                 "message_id": assistant_message["message_id"],
                 "answer": answer,
-                "quick_replies": flow_turn.get("quick_replies") or [],
+                "quick_replies": (flow_turn.get("quick_replies") or []) if present_options else [],
                 "citations": [],
                 "has_evidence": False,
                 "latency_ms": int((time.perf_counter() - started) * 1000),
@@ -326,7 +335,7 @@ async def run_advisor_turn(
         "route": "rag",
         "message_id": assistant_message["message_id"],
         "answer": answer_text,
-        "quick_replies": (flow_turn or {}).get("quick_replies") or [],
+        "quick_replies": ((flow_turn or {}).get("quick_replies") or []) if present_options else [],
         "citations": finalized["citations"],
         "has_evidence": finalized["has_evidence"],
         "retrieved": [

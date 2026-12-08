@@ -32,7 +32,13 @@ from fastapi import FastAPI
 from PIL import Image
 
 from python_backend.config import settings
-from python_backend.main import rag_pipeline, registrations, run_advisor_turn
+from python_backend.main import (
+    VOICE_NOTE_UNREADABLE,
+    rag_pipeline,
+    registrations,
+    run_advisor_turn,
+)
+from python_backend.media import transcribe_audio
 from python_backend.weather_advisory import spray_and_irrigation_advisory
 
 logging.basicConfig(level=logging.INFO)
@@ -42,8 +48,6 @@ BOOT = rag_pipeline.ingest_directory()
 logger.info(
     "Ready: %s chunks from %s files.", BOOT.get("chunks_upserted"), BOOT.get("files_processed")
 )
-
-MAX_CHIPS = 3
 
 # ---------------------------------------------------------------------------
 # Channel skins: same conversation, the way each app actually looks
@@ -216,16 +220,6 @@ def _image_payload(image_path: str | None) -> tuple[str | None, str]:
         return base64.b64encode(buffer.getvalue()).decode("ascii"), "image/jpeg"
 
 
-def _chip_updates(replies: list[str]) -> list[Any]:
-    updates: list[Any] = []
-    for index in range(MAX_CHIPS):
-        if index < len(replies):
-            updates.append(gr.update(value=replies[index], visible=True))
-        else:
-            updates.append(gr.update(visible=False))
-    return updates
-
-
 async def send_turn(
     skin_key: str,
     text: str,
@@ -238,8 +232,10 @@ async def send_turn(
     text = (text or "").strip()
     image_b64, image_mime = _image_payload(image_path)
     if not text and not image_b64:
-        return (render_chat(skin_key, history), history, "", session_id, *_chip_updates([]))
+        return render_chat(skin_key, history), history, "", session_id
 
+    # present_options=False: the farmer types (or speaks) and gets an answer. No menus,
+    # no choice buttons - the guided flow still runs on the messaging channels.
     turn = await run_advisor_turn(
         session_id=session_id,
         user_message=text,
@@ -247,25 +243,32 @@ async def send_turn(
         external_user_id="demo-visitor",
         image_base64=image_b64,
         image_mime=image_mime,
+        present_options=False,
     )
     history.append({"role": "user", "content": text or "📷 صورة نبات مرفقة"})
     history.append({"role": "assistant", "content": str(turn.get("answer") or "")})
-    return (
-        render_chat(skin_key, history),
-        history,
-        "",
-        session_id,
-        *_chip_updates([str(reply) for reply in (turn.get("quick_replies") or [])]),
-    )
+    return render_chat(skin_key, history), history, "", session_id
 
 
-async def send_chip(
+async def send_voice(
     skin_key: str,
-    label: str,
+    audio_path: str | None,
     history: list[dict[str, str]] | None,
     session_id: str,
 ):
-    return await send_turn(skin_key, label, None, history, session_id)
+    """A recorded voice note is transcribed, then answered exactly like typed text."""
+    skin = SKINS[skin_key]
+    history = list(history or [])
+    if not audio_path:
+        return render_chat(skin_key, history), history, "", session_id
+    raw = Path(str(audio_path)).read_bytes()
+    mime, _ = mimetypes.guess_type(str(audio_path))
+    transcript = await transcribe_audio(raw, mime or "audio/wav")
+    if not transcript:
+        history.append({"role": "user", "content": "🎤 رسالة صوتية"})
+        history.append({"role": "assistant", "content": VOICE_NOTE_UNREADABLE})
+        return render_chat(skin_key, history), history, "", session_id
+    return await send_turn(skin_key, transcript, None, history, session_id)
 
 
 async def send_location(
@@ -298,7 +301,6 @@ def reset_chat(skin_key: str):
         [],
         "",
         "demo:%s:%s" % (skin_key, uuid.uuid4().hex[:8]),
-        *_chip_updates([]),
     )
 
 
@@ -335,7 +337,14 @@ def build_view(skin_key: str) -> None:
             container=False,
         )
         send = gr.Button("إرسال", variant="primary", scale=1, min_width=80)
-    chips = [gr.Button("", visible=False, size="sm") for _ in range(MAX_CHIPS)]
+    with gr.Row():
+        voice = gr.Audio(
+            label="🎤 أو سجّل سؤالك بصوتك",
+            sources=["microphone"],
+            type="filepath",
+            scale=4,
+        )
+        voice_send = gr.Button("🎤 فرّغ الصوت وابعت", size="sm", scale=1)
     with gr.Accordion("📷 صورة نبات · 📍 موقع المزرعة", open=False):
         image = gr.Image(
             label="ارفع صورة ورقة أو آفة (تشخيص عضوي)",
@@ -350,11 +359,10 @@ def build_view(skin_key: str) -> None:
         location_button = gr.Button("🌤️ طقس المزرعة وتوقيت الرش", size="sm")
     reset = gr.Button("🔄 محادثة جديدة", size="sm")
 
-    outputs = [chat, history, box, session, *chips]
+    outputs = [chat, history, box, session]
     send.click(send_turn, inputs=[skin_state, box, image, history, session], outputs=outputs)
     box.submit(send_turn, inputs=[skin_state, box, image, history, session], outputs=outputs)
-    for chip in chips:
-        chip.click(send_chip, inputs=[skin_state, chip, history, session], outputs=outputs)
+    voice_send.click(send_voice, inputs=[skin_state, voice, history, session], outputs=outputs)
     location_button.click(
         send_location,
         inputs=[skin_state, latitude, longitude, location_label, history],
@@ -379,7 +387,7 @@ def build_ui() -> gr.Blocks:
             "🌿 المستشار الزراعي الذكي — الجمعية المصرية للزراعة الحيوية (EBDA)</div>"
             '<div style="font-size:13px;color:#475569;margin-top:4px">'
             "نفس المحرك في كل قناة: واتساب، ماسنجر، والموقع. اسأل بحرية عن محصول، ري، تسميد، مكافحة، "
-            "أو ارفع صورة ورقة نبات — والإجابة دايمًا من ملفات الجمعية مع المصدر.</div></div>"
+            "أو ارفع صورة ورقة نبات، أو سجّل سؤالك بصوتك — والإجابة دايمًا من ملفات الجمعية مع المصدر.</div></div>"
         )
         gr.HTML(mode_banner())
         with gr.Row(equal_height=False):
