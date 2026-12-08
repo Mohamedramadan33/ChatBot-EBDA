@@ -27,6 +27,7 @@ from .channels import (
 )
 from .config import settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
+from .flow_engine import evaluate_flow_turn
 from .idempotency import is_duplicate
 from .media import download_url_bytes, download_whatsapp_media, transcribe_audio
 from .persona import (
@@ -63,6 +64,10 @@ genai_client = _build_genai_client()
 rag_pipeline = AgronomyRAGPipeline(genai_client=genai_client)
 store = SessionAndFeedbackStore()
 registrations = RegistrationStore()
+
+# Where each conversation is inside the guided flow. The answers themselves are not kept
+# here (the session store owns the transcript); this is only the menu state.
+_flow_states: dict[str, dict[str, Any]] = {}
 
 
 @asynccontextmanager
@@ -239,7 +244,37 @@ async def run_advisor_turn(
             "farm_context": session["farm_context"],
         }
 
-    # 3. Retrieval is the entry point for the question itself.
+    # 3. The guided flow answers the choices it was given - a menu tap, a crop name, a
+    #    greeting - and never stands between a free-text question and retrieval.
+    flow_turn: dict[str, Any] | None = None
+    if not has_image:
+        flow_turn = evaluate_flow_turn(
+            user_message=text,
+            current_flow=_flow_states.get(session_id),
+            session_id=session_id,
+            channel=channel,
+            registrations_count=len(registrations.list_confirmed()),
+            has_prior_messages=bool(store.get_genai_history(session_id, max_turns=1)),
+        )
+        _flow_states[session_id] = flow_turn.get("next_flow_state") or {}
+        if flow_turn.get("kind") == "instant":
+            answer = format_message_for_channel(str(flow_turn.get("answer") or ""), channel)
+            store.append_message(session_id=session_id, role="user", content=text)
+            assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
+            return {
+                "session_id": session_id,
+                "channel": channel,
+                "route": "flow",
+                "message_id": assistant_message["message_id"],
+                "answer": answer,
+                "quick_replies": flow_turn.get("quick_replies") or [],
+                "citations": [],
+                "has_evidence": False,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "farm_context": session["farm_context"],
+            }
+
+    # 4. Retrieval is the entry point for the question itself.
     query = text or VISION_QUERY_PLACEHOLDER
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
     history = store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
@@ -291,6 +326,7 @@ async def run_advisor_turn(
         "route": "rag",
         "message_id": assistant_message["message_id"],
         "answer": answer_text,
+        "quick_replies": (flow_turn or {}).get("quick_replies") or [],
         "citations": finalized["citations"],
         "has_evidence": finalized["has_evidence"],
         "retrieved": [

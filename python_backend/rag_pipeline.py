@@ -18,8 +18,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-import chromadb
-from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+try:  # ChromaDB is optional: without it the lexical retriever still answers from the files.
+    import chromadb
+    from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+except ImportError:  # pragma: no cover - depends on what is installed
+    chromadb = None  # type: ignore[assignment]
+    Documents = EmbeddingFunction = Embeddings = object  # type: ignore[misc,assignment]
 
 from .agronomy_axes import GENERAL_AXIS, axis_label
 from .axis_intent import detect_axes

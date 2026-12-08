@@ -1,0 +1,18 @@
+# Minimal install to chat with the advisor locally: the web UI plus the API.
+#
+# This is enough for the retrieval path, the citations, the refusals, the guided flow,
+# the weather tool and the webhooks. It leaves out what a local chat does not need:
+#   chromadb   - the optional vector retriever; without it retrieval is lexical (BM25)
+#   streamlit  - the separate local test page (streamlit_app.py)
+#   gspread / google-api-python-client / google-auth - Google Sheets sync
+# Install requirements.txt instead if you want those.
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+pydantic>=2.10.0
+httpx>=0.28.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.20
+google-genai>=1.10.0
+gradio>=6.0.0
+openpyxl>=3.1.5
+pypdf>=5.3.0
