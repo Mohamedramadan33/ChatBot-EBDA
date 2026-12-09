@@ -280,5 +280,28 @@ CHAT_PAGE = """<!doctype html>
 """
 
 
-def render_chat_page() -> str:
-    return CHAT_PAGE
+DEMO_SWAPS = (
+    ("<title>مرشد إبْدا الزراعي</title>", "<title>مرشد زراعي تجريبي</title>"),
+    ("<h1>مرشد إبْدا الزراعي</h1>", "<h1>مرشد زراعي تجريبي</h1>"),
+    ("إجابات من ملفات الجمعية: بصل، تسميد عضوي، مكافحة حيوية",
+     "نسخة تجريبية ببيانات وهمية، مش ملفات الجمعية"),
+    ("<b>من ملفات الجمعية</b>", "<b>من البيانات التجريبية</b>"),
+    ("'من ملفات الجمعية'", "'من البيانات التجريبية'"),
+    ("إجابات من ملفات الجمعية، وليست بديلاً عن زيارة المرشد الزراعي",
+     "نسخة تجريبية للعرض فقط، والبيانات فيها وهمية"),
+    ("إجابات من ملفات الجمعية", "نسخة تجريبية للعرض"),
+)
+
+DEMO_BANNER = ('<div style="flex:0 0 auto;background:#fff4d6;color:#7a5a00;text-align:center;'
+               'font-size:12px;padding:6px 10px;border-bottom:1px solid #f0dfae">'
+               'نسخة تجريبية للعرض: البيانات وهمية ومش من ملفات الجمعية</div>')
+
+
+def render_chat_page(demo: bool = False) -> str:
+    """The chat page. In demo mode every label that claims the association's files changes."""
+    if not demo:
+        return CHAT_PAGE
+    page = CHAT_PAGE
+    for old, new in DEMO_SWAPS:
+        page = page.replace(old, new)
+    return page.replace('<main id="chat"', DEMO_BANNER + '\n<main id="chat"')
