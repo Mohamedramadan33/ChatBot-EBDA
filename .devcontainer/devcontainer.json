@@ -1,0 +1,14 @@
+{
+  "name": "EBDA agronomy bot",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "EBDA bot",
+      "visibility": "public",
+      "onAutoForward": "notify"
+    }
+  }
+}

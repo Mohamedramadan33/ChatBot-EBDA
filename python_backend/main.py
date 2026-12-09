@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -29,6 +30,7 @@ from .config import settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
 from .flow_engine import evaluate_flow_turn
 from .idempotency import is_duplicate
+from .limits import limiter
 from .media import download_url_bytes, download_whatsapp_media, transcribe_audio
 from .persona import (
     ADVISOR_SYSTEM_INSTRUCTION,
@@ -38,6 +40,7 @@ from .persona import (
 from .rag_pipeline import AgronomyRAGPipeline
 from .registration import RegistrationStore
 from .router import menu_text, route_message
+from .webui import render_chat_page
 from .session_store import SessionAndFeedbackStore
 from .vision import VISION_FALLBACK_ANSWER, VISION_QUERY_PLACEHOLDER, vision_prompt_suffix
 from .weather_advisory import spray_and_irrigation_advisory
@@ -389,6 +392,13 @@ async def health_check() -> dict[str, Any]:
     }
 
 
+@app.get("/", response_class=HTMLResponse)
+@app.get("/chat", response_class=HTMLResponse)
+async def chat_page() -> str:
+    """The web face of the bot: same advisor turn as WhatsApp and Messenger."""
+    return render_chat_page()
+
+
 @app.post("/api/chat")
 @app.post("/webhooks/widget")
 async def widget_chat_endpoint(req: ChatRequest) -> dict[str, Any]:
@@ -396,6 +406,17 @@ async def widget_chat_endpoint(req: ChatRequest) -> dict[str, Any]:
     has_image = bool(req.image_base64 and req.image_base64.strip())
     if not has_text and not has_image:
         raise HTTPException(status_code=400, detail="يرجى كتابة سؤالك أو إرفاق صورة النبات للفحص.")
+    decision = limiter.check(req.external_user_id or req.session_id)
+    if not decision.allowed:
+        return {
+            "session_id": req.session_id,
+            "channel": req.channel,
+            "route": "rate_limited",
+            "answer": decision.message,
+            "citations": [],
+            "has_evidence": False,
+            "limited": decision.reason,
+        }
     return await run_advisor_turn(
         session_id=req.session_id,
         user_message=req.message.strip() if has_text else "",
@@ -495,6 +516,11 @@ async def whatsapp_inbound(request: Request, x_hub_signature_256: str | None = H
     for event in parse_whatsapp_inbound(payload):
         if is_duplicate(f"wa:{event.get('message_id', '')}"):
             continue
+        decision = limiter.check(event["external_user_id"])
+        if not decision.allowed:
+            await dispatch_whatsapp_reply(event["external_user_id"], decision.message, None)
+            results.append({"inbound": event, "limited": decision.reason})
+            continue
         turn = await _run_channel_event(event, channel="whatsapp")
         delivery = await dispatch_whatsapp_reply(
             event["external_user_id"], turn["answer"], turn.get("quick_replies")
@@ -520,6 +546,11 @@ async def messenger_inbound(request: Request, x_hub_signature_256: str | None = 
     results = []
     for event in parse_messenger_inbound(payload):
         if is_duplicate(f"fb:{event.get('message_id', '')}"):
+            continue
+        decision = limiter.check(event["external_user_id"])
+        if not decision.allowed:
+            await dispatch_messenger_reply(event["external_user_id"], decision.message, None)
+            results.append({"inbound": event, "limited": decision.reason})
             continue
         turn = await _run_channel_event(event, channel="messenger")
         delivery = await dispatch_messenger_reply(
