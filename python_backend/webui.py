@@ -33,9 +33,9 @@ CHAT_PAGE = """<!doctype html>
   }
   .logo{
     width:38px;height:38px;border-radius:11px;background:rgba(255,255,255,.16);
-    display:grid;place-items:center;font-size:20px;flex:0 0 auto;
+    display:grid;place-items:center;flex:0 0 auto;
   }
-  header h1{margin:0;font-size:16px;font-weight:700;letter-spacing:0}
+  header h1{margin:0;font-size:16px;font-weight:700}
   header p{margin:2px 0 0;font-size:12px;opacity:.85}
   main{
     flex:1 1 auto;overflow-y:auto;padding:16px 14px 8px;display:flex;flex-direction:column;gap:10px;
@@ -44,7 +44,7 @@ CHAT_PAGE = """<!doctype html>
   .row{display:flex;gap:8px;max-width:100%}
   .row.user{justify-content:flex-start;flex-direction:row-reverse}
   .bubble{
-    max-width:82%;padding:10px 13px;border-radius:16px;line-height:1.65;font-size:15px;
+    max-width:84%;padding:10px 13px;border-radius:16px;line-height:1.7;font-size:15px;
     white-space:pre-wrap;word-wrap:break-word;
   }
   .bot .bubble{background:#fff;border:1px solid var(--line);border-bottom-right-radius:6px;
@@ -52,11 +52,11 @@ CHAT_PAGE = """<!doctype html>
   .user .bubble{background:var(--green);color:#fff;border-bottom-left-radius:6px}
   .bot .bubble strong{color:var(--green-dark)}
   .sources{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);
-    font-size:12px;color:var(--muted)}
+    font-size:12px;color:var(--muted);white-space:normal}
   .sources b{display:block;margin-bottom:4px;color:var(--green-dark);font-weight:700}
   .chip{display:inline-block;background:var(--green-soft);color:var(--green-dark);
-    border-radius:999px;padding:3px 9px;margin:3px 3px 0 0;font-size:11.5px;max-width:100%;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}
+    border-radius:12px;padding:4px 10px;margin:3px 3px 0 0;font-size:11.5px;max-width:100%;
+    line-height:1.45;white-space:normal;vertical-align:top}
   .meta{font-size:11px;color:var(--muted);margin-top:6px}
   .typing{display:inline-flex;gap:4px;align-items:center;padding:2px 0}
   .typing i{width:6px;height:6px;border-radius:50%;background:#9db4a6;display:block;animation:b 1.2s infinite}
@@ -83,7 +83,7 @@ CHAT_PAGE = """<!doctype html>
   textarea:focus{border-color:var(--green);background:#fff}
   button.send{
     flex:0 0 auto;width:44px;height:44px;border-radius:50%;border:0;background:var(--green);
-    color:#fff;font-size:18px;display:grid;place-items:center;cursor:pointer;
+    display:grid;place-items:center;cursor:pointer;
   }
   button.send:disabled{background:#b6c9bd;cursor:default}
   .footnote{text-align:center;font-size:10.5px;color:var(--muted);padding:0 12px 8px;background:#fff}
@@ -91,7 +91,13 @@ CHAT_PAGE = """<!doctype html>
 </head>
 <body>
 <header>
-  <div class="logo">🌱</div>
+  <div class="logo" aria-hidden="true">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 21c0-6 3-10 8-11-1 7-4 10-8 11Z"/>
+      <path d="M12 21C8 20 5 17 4 10c5 1 8 5 8 11Z"/>
+      <path d="M12 21v-5"/>
+    </svg>
+  </div>
   <div>
     <h1>مرشد إبْدا الزراعي</h1>
     <p>إجابات من ملفات الجمعية: بصل، تسميد عضوي، مكافحة حيوية</p>
@@ -109,7 +115,11 @@ CHAT_PAGE = """<!doctype html>
 
 <form id="composer">
   <textarea id="input" rows="1" placeholder="اكتب سؤالك الزراعي هنا..." enterkeyhint="send"></textarea>
-  <button class="send" id="send" type="submit" aria-label="إرسال">➤</button>
+  <button class="send" id="send" type="submit" aria-label="إرسال">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 4 3 11l7 2 2 7 8-16Z"/>
+    </svg>
+  </button>
 </form>
 <div class="footnote">إجابات من ملفات الجمعية، وليست بديلاً عن زيارة المرشد الزراعي</div>
 
@@ -135,6 +145,31 @@ CHAT_PAGE = """<!doctype html>
     return n;
   }
 
+  function escapeHtml(text){
+    return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  // The advisor answers in light markdown. Bold becomes <strong>, the source block at the
+  // end is replaced by the chips below it, and everything else keeps its line breaks.
+  function formatAnswer(text){
+    var body = String(text || '');
+    var marker = body.indexOf('\\u{1F4C4}');
+    if(marker === -1) marker = body.indexOf('المصادر من ملفات الجمعية');
+    if(marker > 0) body = body.slice(0, marker);
+    return escapeHtml(body).replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>').trim();
+  }
+
+  function chipsFrom(payload){
+    var hits = payload.retrieved || [];
+    if(hits.length){
+      return hits.slice(0,4).map(function(h){
+        var where = [h.crop, h.axis_label, h.section].filter(function(v){ return v; }).join(' · ');
+        return (where ? where + ' — ' : '') + (h.source || '');
+      });
+    }
+    return (payload.citations || []).slice(0,4);
+  }
+
   function addUser(text){
     var row = el('div','row user');
     row.appendChild(el('div','bubble',text));
@@ -145,22 +180,22 @@ CHAT_PAGE = """<!doctype html>
   function addBot(payload){
     var row = el('div','row bot');
     var bubble = el('div','bubble');
-    bubble.appendChild(document.createTextNode(payload.answer || 'حصل خطأ غير متوقع.'));
-    var cites = payload.citations || [];
+    if(payload.answer){
+      bubble.innerHTML = formatAnswer(payload.answer);
+    } else {
+      bubble.textContent = 'حصل خطأ غير متوقع.';
+    }
+    var cites = chipsFrom(payload);
     if(cites.length){
       var box = el('div','sources');
       box.appendChild(el('b','', 'من ملفات الجمعية'));
-      cites.slice(0,4).forEach(function(c){
-        var label = c.source || 'مصدر';
-        var extra = [c.crop, c.axis_label, c.section].filter(function(v){ return v; }).join(' · ');
-        if(extra) label = extra + ' — ' + label;
-        box.appendChild(el('span','chip', label));
+      cites.forEach(function(label){
+        box.appendChild(el('span','chip', String(label)));
       });
       bubble.appendChild(box);
     }
     if(payload.latency_ms){
-      var meta = el('div','meta', (payload.latency_ms/1000).toFixed(1) + ' ثانية');
-      bubble.appendChild(meta);
+      bubble.appendChild(el('div','meta', (payload.latency_ms/1000).toFixed(1) + ' ثانية'));
     }
     row.appendChild(bubble);
     chat.appendChild(row);
@@ -237,7 +272,7 @@ CHAT_PAGE = """<!doctype html>
     btn.addEventListener('click', function(){ ask(btn.textContent.trim()); });
   });
 
-  addBot({answer:'أهلاً بيك 🌱\\nأنا مرشد الجمعية الزراعي. اسألني عن البصل، التسميد العضوي، الآفات والمكافحة الحيوية، وأنا أجاوبك من ملفات الجمعية نفسها وأقولك المصدر.'});
+  addBot({answer:'أهلاً بيك.\\nأنا مرشد الجمعية الزراعي. اسألني عن البصل، التسميد العضوي، الآفات والمكافحة الحيوية، وأنا أجاوبك من ملفات الجمعية نفسها وأقولك المصدر.'});
 })();
 </script>
 </body>
