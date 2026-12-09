@@ -18,5 +18,13 @@ if [ -n "${HF_DATA_REPO:-}" ] && [ -n "${HF_TOKEN:-}" ] && [ -z "$(ls -A "$DATA_
   done
 fi
 
+# A second way to keep the association's files out of a public repo: they ship as an
+# encrypted bundle and only the passphrase lives in the host's secrets.
+if [ -n "${DATA_KEY:-}" ] && [ -f "${BUNDLE:-/app/data.bundle.enc}" ] && [ -z "$(ls -A "$DATA_DIR" 2>/dev/null | head -1)" ]; then
+  echo "decrypting the knowledge bundle"
+  mkdir -p "$DATA_DIR"
+  openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DATA_KEY -in "${BUNDLE:-/app/data.bundle.enc}" | tar -xzf - -C "$DATA_DIR"
+fi
+
 echo "knowledge files in ${DATA_DIR}:"; ls -l "$DATA_DIR" || true
 exec python -m uvicorn python_backend.main:app --host 0.0.0.0 --port "${PORT:-8000}"

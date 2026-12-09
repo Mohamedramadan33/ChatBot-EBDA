@@ -52,3 +52,6 @@ chunks.db
 !.env.example
 *.pem
 *.key
+
+# encrypted knowledge bundle: only ever uploaded to the Space, never to GitHub
+data.bundle.enc
