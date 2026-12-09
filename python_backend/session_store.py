@@ -11,18 +11,10 @@ from google.genai import types
 from .config import settings
 
 
-DEFAULT_FARM_CONTEXT: dict[str, Any] = {
-    "farm_name": "مزرعة البركة - كفر الشيخ",
-    "region": "الدلتا - كفر الشيخ",
-    "latitude": 31.1107,
-    "longitude": 30.9388,
-    "farm_size_ha": 10,
-    "primary_crops": "قمح، ذرة شامية، طماطم، بطاطس",
-    "soil_type": "طينية ثقيلة خصبة (أراضي الدلتا)",
-    "soil_ph": 7.6,
-    "irrigation_type": "ري بالتنقيط وري مطور",
-    "currency": "EGP",
-}
+# No fabricated defaults: a new session starts with an empty farm profile. The previous
+# version seeded every farmer with "مزرعة البركة - كفر الشيخ" (10 feddan, clay soil), so the
+# prompt claimed facts about a farm nobody had entered. Only what the farmer states is used.
+DEFAULT_FARM_CONTEXT: dict[str, Any] = {}
 
 
 class SessionAndFeedbackStore:
@@ -158,7 +150,7 @@ class SessionAndFeedbackStore:
         """Convert recent SQLite conversation turns into google-genai Content objects."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
+                "SELECT role, content FROM messages WHERE session_id = ? ORDER BY rowid DESC LIMIT ?",
                 (session_id, max_turns * 2),
             ).fetchall()
         history: list[types.Content] = []
@@ -179,14 +171,16 @@ class SessionAndFeedbackStore:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         feedback_id = f"fb_{uuid.uuid4().hex[:12]}"
         with self._connect() as conn:
-            msg_row = conn.execute("SELECT * FROM messages WHERE message_id = ?", (message_id,)).fetchone()
+            msg_row = conn.execute(
+                "SELECT rowid AS row_id, * FROM messages WHERE message_id = ?", (message_id,)
+            ).fetchone()
             prev_user = conn.execute(
                 """
                 SELECT content FROM messages
-                WHERE session_id = ? AND role = 'user' AND created_at <= ?
-                ORDER BY created_at DESC LIMIT 1
+                WHERE session_id = ? AND role = 'user' AND rowid <= ?
+                ORDER BY rowid DESC LIMIT 1
                 """,
-                (session_id, msg_row["created_at"] if msg_row else now),
+                (session_id, msg_row["row_id"] if msg_row else 0),
             ).fetchone()
             assistant_text = msg_row["content"] if msg_row else ""
             citations_json = msg_row["citations_json"] if msg_row else "[]"

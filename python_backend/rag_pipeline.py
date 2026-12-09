@@ -1,250 +1,276 @@
-"""ChromaDB + Official google-genai RAG Pipeline for Excel (.xlsx), PDF, CSV, JSON, and Live APIs."""
-from datetime import datetime, timezone
-import csv
+"""Hybrid RAG pipeline: axis-aware chunks, BM25 + ChromaDB retrieval, citable results.
+
+Retrieval is the entry point for every free-text message. Two retrievers run over the
+same chunk store:
+
+* lexical (BM25, always on, no API key) - pins the exact crop name and axis label;
+* vector (ChromaDB + Gemini embeddings, optional) - catches paraphrase and dialect.
+
+Their ranked lists are fused with Reciprocal Rank Fusion. If neither retriever finds a
+chunk above its floor, the pipeline returns no evidence, and the answer layer says so
+instead of inventing an answer.
+"""
+from __future__ import annotations
+
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
-import chromadb
-from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
-from google import genai
-from openpyxl import load_workbook
-from pypdf import PdfReader
+try:  # ChromaDB is optional: without it the lexical retriever still answers from the files.
+    import chromadb
+    from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+except ImportError:  # pragma: no cover - depends on what is installed
+    chromadb = None  # type: ignore[assignment]
+    Documents = Embeddings = object  # type: ignore[misc,assignment]
 
+    class EmbeddingFunction:  # type: ignore[no-redef]
+        """Stand-in so the embedding class below can still be defined without ChromaDB."""
+
+        def __class_getitem__(cls, _item):
+            return cls
+
+from .agronomy_axes import GENERAL_AXIS, axis_label
+from .axis_intent import detect_axes
+from .evidence_gate import HARD_COVERAGE_FLOOR, TOPICLESS_COVERAGE_FLOOR
+from .evidence_gate import check as check_evidence_gate
+from .chunk_store import ChunkStore
+from .chunking import Chunk, chunks_for_directory, chunks_for_file
 from .config import settings
+from .lexical import LexicalIndex
+from .text_normalize import strip_definite_article, tokenize
+
+RRF_K = 60
+
+# How much each kind of chunk counts when the ranked lists are fused. A YouTube summary
+# mentioning a pest is not the association's documented pest-control guidance for a crop,
+# so it should not outrank the crop's own axis record.
+DOC_KIND_WEIGHTS: dict[str, float] = {
+    "crop_axis": 1.0,
+    "guide": 1.0,
+    "faq": 1.0,
+    "record": 0.9,
+    "dynamic": 1.0,
+    "table_row": 0.8,
+    "document": 0.7,
+    "video": 0.5,
+}
+
+# A chunk on the axis the question is about gets a lift worth roughly one top-ranked
+# retriever contribution, so the axis the farmer asked about wins ties.
+AXIS_INTENT_BONUS = 0.02
+# Naming the crop is the strongest signal a farmer gives; it outweighs the axis.
+CROP_INTENT_BONUS = 0.05
+
+# Chroma metadata accepts only str/int/float/bool values.
+def _sanitize_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    clean: dict[str, Any] = {}
+    for key, value in metadata.items():
+        if value is None:
+            continue
+        if isinstance(value, (str, int, float, bool)):
+            clean[key] = value
+        else:
+            clean[key] = json.dumps(value, ensure_ascii=False)
+    return clean
 
 
 class GeminiGenAIEmbeddingFunction(EmbeddingFunction[Documents]):
-    """Official google-genai SDK embedding adapter for ChromaDB vector collections."""
+    """Official google-genai SDK embedding adapter for ChromaDB collections."""
 
-    def __init__(self, client: genai.Client, model_name: str = "gemini-embedding-2-preview") -> None:
+    def __init__(self, client: Any, model_name: str, batch_size: int = 20) -> None:
         self._client = client
         self._model_name = model_name
+        self._batch_size = batch_size
+
+    def name(self) -> str:
+        return f"google-genai-{self._model_name}"
 
     def __call__(self, input: Documents) -> Embeddings:
         embeddings: Embeddings = []
-        batch_size = 20
-        for i in range(0, len(input), batch_size):
-            batch = list(input[i : i + batch_size])
-            response = self._client.models.embed_content(
-                model=self._model_name,
-                contents=batch,
-            )
-            for emb in response.embeddings or []:
-                embeddings.append(list(emb.values))
+        items = list(input)
+        for start in range(0, len(items), self._batch_size):
+            batch = items[start : start + self._batch_size]
+            response = self._client.models.embed_content(model=self._model_name, contents=batch)
+            for embedding in response.embeddings or []:
+                embeddings.append(list(embedding.values))
         return embeddings
 
 
 class AgronomyRAGPipeline:
-    """Manages Google Sheets rows, local CSV/XLSX/PDF ingestion, ChromaDB embeddings, and semantic retrieval."""
+    """Owns the chunk store, the lexical index and the optional vector index."""
 
-    def __init__(self, genai_client: genai.Client, in_memory: bool = False) -> None:
+    def __init__(
+        self,
+        genai_client: Any | None = None,
+        in_memory: bool = False,
+        enable_vectors: bool = True,
+        chunk_db_path: str | None = None,
+    ) -> None:
         self.genai_client = genai_client
-        if in_memory:
-            self.chroma_client = chromadb.EphemeralClient()
-        else:
-            Path(settings.chroma_persist_dir).mkdir(parents=True, exist_ok=True)
-            self.chroma_client = chromadb.PersistentClient(path=settings.chroma_persist_dir)
-        self.embedding_fn = GeminiGenAIEmbeddingFunction(
-            client=genai_client,
-            model_name=settings.embedding_model,
-        )
-        self.collection = self.chroma_client.get_or_create_collection(
+        self.store = ChunkStore(chunk_db_path or settings.chunk_db_path)
+        self.chunks: list[dict[str, Any]] = []
+        self.lexical = LexicalIndex([])
+        self._crop_tokens: list[tuple[str, list[str]]] = []
+        self.vector_error: str | None = None
+        self.chroma_client: Any | None = None
+        self.collection: Any | None = None
+        self.vector_enabled = bool(enable_vectors and genai_client is not None)
+        if self.vector_enabled:
+            self._init_vectors(in_memory=in_memory)
+        self.refresh_index()
+
+    # ------------------------------------------------------------------ vectors
+
+    def _init_vectors(self, in_memory: bool) -> None:
+        try:
+            if in_memory:
+                self.chroma_client = chromadb.EphemeralClient()
+            else:
+                Path(settings.chroma_persist_dir).mkdir(parents=True, exist_ok=True)
+                self.chroma_client = chromadb.PersistentClient(path=settings.chroma_persist_dir)
+            self.embedding_fn = GeminiGenAIEmbeddingFunction(
+                client=self.genai_client, model_name=settings.embedding_model
+            )
+            self.collection = self._get_or_create_collection()
+        except Exception as exc:  # keep the advisor usable without vectors
+            self.vector_enabled = False
+            self.vector_error = f"{type(exc).__name__}: {exc}"
+            self.collection = None
+
+    def _get_or_create_collection(self) -> Any:
+        return self.chroma_client.get_or_create_collection(
             name=settings.chroma_collection,
             embedding_function=self.embedding_fn,
             metadata={"hnsw:space": "cosine"},
         )
 
-    @staticmethod
-    def _chunk_id(source: str, section: str, text: str) -> str:
-        digest = hashlib.sha256(f"{source}::{section}::{text}".encode("utf-8")).hexdigest()[:20]
-        return f"chk_{digest}"
+    def reset_vectors(self) -> None:
+        """Drop and recreate the collection so stale chunks cannot linger."""
+        if not self.vector_enabled or self.chroma_client is None:
+            return
+        try:
+            self.chroma_client.delete_collection(name=settings.chroma_collection)
+        except Exception:
+            pass
+        self.collection = self._get_or_create_collection()
 
-    def ingest_directory(self, data_dir: str | None = None) -> dict[str, Any]:
-        """Scan local ./data folder for Excel (.xlsx), PDF, CSV, and JSON files and upsert into ChromaDB."""
-        folder = Path(data_dir or settings.data_dir)
-        folder.mkdir(parents=True, exist_ok=True)
-        ingested_files = 0
-        total_chunks = 0
+    @property
+    def collection_count(self) -> int:
+        if not self.vector_enabled or self.collection is None:
+            return 0
+        try:
+            return int(self.collection.count())
+        except Exception:
+            return 0
 
-        for path in sorted(folder.iterdir()):
-            if not path.is_file() or path.name.startswith(".") or path.name.startswith("~$"):
+    # ------------------------------------------------------------------ ingestion
+
+    def refresh_index(self) -> None:
+        self.chunks = self.store.all_chunks()
+        self.lexical = LexicalIndex(self.chunks)
+        # Farmers write "الفراولة" where the sheet says "فراولة", so compare without the
+        # definite article. Several crops also appear under two spellings in the sheet
+        # (كلانديولا / الكلانديولا), which then resolve to the same key.
+        self._crop_tokens = [
+            (crop, [strip_definite_article(token) for token in tokenize(crop, drop_stopwords=False)])
+            for crop in self.store.crops()
+        ]
+
+    def detect_crops(self, query: str) -> list[str]:
+        """Crop names the question mentions, longest match first.
+
+        Token-sequence matching rather than substring matching, so "كرات" (leek) does not
+        fire inside another word and "الفول السوداني" does not also match "الفول".
+        """
+        query_tokens = [
+            strip_definite_article(token) for token in tokenize(query, drop_stopwords=False)
+        ]
+        if not query_tokens:
+            return []
+        found: list[tuple[int, str]] = []
+        for crop, crop_tokens in self._crop_tokens:
+            if not crop_tokens:
                 continue
-            ext = path.suffix.lower()
-            if ext in {".xlsx", ".pdf", ".csv", ".json", ".txt", ".md"}:
-                count = self.ingest_file(path)
-                ingested_files += 1
-                total_chunks += count
+            span = len(crop_tokens)
+            for start in range(len(query_tokens) - span + 1):
+                if query_tokens[start : start + span] == crop_tokens:
+                    found.append((span, crop))
+                    break
+        if not found:
+            return []
+        found.sort(reverse=True)
+        longest = found[0][0]
+        kept: list[str] = []
+        for span, crop in found:
+            if span < longest and any(crop in longer for longer_span, longer in found if longer_span > span):
+                continue
+            kept.append(crop)
+        return kept
 
+    def ingest_directory(self, data_dir: str | None = None, rebuild_vectors: bool = True) -> dict[str, Any]:
+        folder = Path(data_dir or settings.data_dir)
+        if not folder.exists():
+            return {
+                "files_processed": 0,
+                "chunks_upserted": 0,
+                "collection_count": self.collection_count,
+                "missing_data_dir": str(folder),
+            }
+        chunks = list(chunks_for_directory(folder))
+        files = sorted({chunk.metadata.get("source", "") for chunk in chunks})
+        stored = self.store.replace_all(chunks)
+        self.refresh_index()
+        if rebuild_vectors:
+            self._rebuild_vectors(chunks)
         return {
-            "files_processed": ingested_files,
-            "chunks_upserted": total_chunks,
-            "collection_count": self.collection.count(),
+            "files_processed": len(files),
+            "chunks_upserted": stored,
+            "collection_count": self.collection_count,
+            "files": files,
         }
 
     def ingest_file(self, path: Path) -> int:
-        ext = path.suffix.lower()
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        chunks: list[tuple[str, dict[str, Any]]] = []
-
-        if ext == ".xlsx":
-            wb = load_workbook(filename=str(path), read_only=True, data_only=True)
-            for sheet_name in wb.sheetnames:
-                ws = wb[sheet_name]
-                rows = [
-                    [("" if cell is None else str(cell).strip()) for cell in row]
-                    for row in ws.iter_rows(values_only=True)
-                ]
-                non_empty = [r for r in rows if any(c != "" for c in r)]
-                if len(non_empty) < 2:
-                    continue
-                # Pick first row with >=2 populated cells as header row
-                header_idx = 0
-                for idx, candidate in enumerate(non_empty[:4]):
-                    if sum(1 for c in candidate if c) >= 2:
-                        header_idx = idx
-                        break
-                headers = [
-                    h if h else f"عمود_{i + 1}" for i, h in enumerate(non_empty[header_idx])
-                ]
-                for row_num, values in enumerate(non_empty[header_idx + 1 :], start=1):
-                    pairs = [
-                        f"{headers[i]}: {val}"
-                        for i, val in enumerate(values)
-                        if i < len(headers) and val != ""
-                    ]
-                    if not pairs:
-                        continue
-                    primary = values[0] if values and values[0] else f"صف {row_num}"
-                    passage = f"شيت إكسيل ({sheet_name}) — {primary}: " + " | ".join(pairs)
-                    chunks.append(
-                        (
-                            passage,
-                            {
-                                "source": path.name,
-                                "format": "XLSX",
-                                "section": f"{sheet_name} · صف {row_num} ({primary})",
-                                "source_type": "local_file",
-                                "ingested_at": now_iso,
-                            },
-                        )
-                    )
-            wb.close()
-
-        elif ext == ".pdf":
-            reader = PdfReader(str(path))
-            for page_idx, page in enumerate(reader.pages, start=1):
-                raw = (page.extract_text() or "").strip()
-                if not raw:
-                    continue
-                for sub_idx, chunk_text in enumerate(self._sliding_chunks(raw, max_chars=900, overlap=140), start=1):
-                    chunks.append(
-                        (
-                            chunk_text,
-                            {
-                                "source": path.name,
-                                "format": "PDF",
-                                "section": f"Page {page_idx}.{sub_idx}",
-                                "source_type": "local_file",
-                                "ingested_at": now_iso,
-                            },
-                        )
-                    )
-        elif ext == ".csv":
-            with path.open("r", encoding="utf-8-sig") as fh:
-                reader = csv.DictReader(fh)
-                for row_idx, row in enumerate(reader, start=1):
-                    yt_url = (row.get("اللينك") or row.get("url") or row.get("link") or row.get("URL") or "").strip()
-                    vid_title = (row.get("عنوان الفيديو") or row.get("title") or "").strip()
-                    vid_topic = (row.get("الموضوع / المحصول") or row.get("الموضوع") or "").strip()
-                    vid_summary = (row.get("بيتكلم عن ايه") or row.get("الوصف") or "").strip()
-                    vid_duration = (row.get("المدة") or "").strip()
-                    vid_playlist = (row.get("البلاي ليست على القناة") or "").strip()
-
-                    if yt_url and "youtu" in yt_url.lower() and vid_title:
-                        section = f"فيديو {vid_topic or 'EBDA'} — {vid_title}"[:90]
-                        parts = [f"فيديو إرشادي EBDA — الموضوع: {vid_topic or 'عام'} | العنوان: {vid_title}"]
-                        if vid_playlist:
-                            parts.append(f"السلسلة: {vid_playlist}")
-                        if vid_duration:
-                            parts.append(f"المدة: {vid_duration}")
-                        passage = " | ".join(parts)
-                        if vid_summary:
-                            passage += f"\nملخص المحتوى: {vid_summary}"
-                        passage += f"\nرابط الفيديو على يوتيوب: {yt_url}"
-                        chunks.append(
-                            (
-                                passage,
-                                {
-                                    "source": path.name,
-                                    "format": "CSV",
-                                    "section": section,
-                                    "source_type": "local_file",
-                                    "video_url": yt_url,
-                                    "video_title": vid_title,
-                                    "video_topic": vid_topic,
-                                    "video_duration": vid_duration,
-                                    "ingested_at": now_iso,
-                                },
-                            )
-                        )
-                        continue
-
-                    primary = next(iter(row.values()), f"Row {row_idx}")
-                    kv_pairs = [f"{k}: {v}" for k, v in row.items() if v is not None and str(v).strip() != ""]
-                    passage = f"سجل جدول ({primary}) — " + " | ".join(kv_pairs)
-                    chunks.append(
-                        (
-                            passage,
-                            {
-                                "source": path.name,
-                                "format": "CSV",
-                                "section": f"Row {row_idx} ({primary})",
-                                "source_type": "local_file",
-                                "ingested_at": now_iso,
-                            },
-                        )
-                    )
-        elif ext == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
-            for section, passage in self._flatten_json_records(data):
-                chunks.append(
-                    (
-                        passage,
-                        {
-                            "source": path.name,
-                            "format": "JSON",
-                            "section": section,
-                            "source_type": "local_file",
-                            "ingested_at": now_iso,
-                        },
-                    )
-                )
-        else:
-            raw = path.read_text(encoding="utf-8").strip()
-            for sub_idx, chunk_text in enumerate(self._sliding_chunks(raw, max_chars=900, overlap=140), start=1):
-                chunks.append(
-                    (
-                        chunk_text,
-                        {
-                            "source": path.name,
-                            "format": ext.lstrip(".").upper() or "TXT",
-                            "section": f"Segment {sub_idx}",
-                            "source_type": "local_file",
-                            "ingested_at": now_iso,
-                        },
-                    )
-                )
-
+        chunks = list(chunks_for_file(Path(path)))
         if not chunks:
             return 0
-
-        ids = [self._chunk_id(meta["source"], meta["section"], text) for text, meta in chunks]
-        documents = [text for text, _ in chunks]
-        metadatas = [meta for _, meta in chunks]
-        self.collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
+        # Replace every chunk that came from this source, then insert the new ones.
+        self._delete_source(Path(path).name)
+        self.store.append(chunks)
+        self.refresh_index()
+        self._upsert_vectors(chunks)
         return len(chunks)
+
+    def _delete_source(self, source_name: str) -> None:
+        self.store.delete_source(source_name)
+        if self.vector_enabled and self.collection is not None:
+            try:
+                self.collection.delete(where={"source": source_name})
+            except Exception:
+                pass
+
+    def _rebuild_vectors(self, chunks: Iterable[Chunk]) -> None:
+        if not self.vector_enabled:
+            return
+        self.reset_vectors()
+        self._upsert_vectors(chunks)
+
+    def _upsert_vectors(self, chunks: Iterable[Chunk]) -> None:
+        if not self.vector_enabled or self.collection is None:
+            return
+        items = list(chunks)
+        if not items:
+            return
+        try:
+            self.collection.upsert(
+                ids=[chunk.id for chunk in items],
+                documents=[chunk.text for chunk in items],
+                metadatas=[_sanitize_metadata(chunk.metadata) for chunk in items],
+            )
+        except Exception as exc:
+            self.vector_error = f"{type(exc).__name__}: {exc}"
+            self.vector_enabled = False
 
     def upsert_dynamic_records(
         self,
@@ -253,101 +279,285 @@ class AgronomyRAGPipeline:
         records: list[dict[str, str]],
         source_type: str = "live_api",
     ) -> int:
+        """Add or replace externally sourced records (live APIs, verified corrections)."""
         if not records:
             return 0
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        ids, docs, metas = [], [], []
-        for rec in records:
-            section = rec.get("section", "Live Record")
-            text = rec["text"].strip()
-            rec_id = hashlib.sha256(f"{source_name}::{section}".encode("utf-8")).hexdigest()[:20]
-            ids.append(f"dyn_{rec_id}")
-            docs.append(text)
-            metas.append(
-                {
-                    "source": source_name,
-                    "format": format_label,
-                    "section": section,
-                    "source_type": source_type,
-                    "ingested_at": now_iso,
-                }
+        chunks: list[Chunk] = []
+        for record in records:
+            section = record.get("section", "Live Record")
+            text = (record.get("text") or "").strip()
+            if not text:
+                continue
+            chunks.append(
+                Chunk(
+                    text=f"{section} | المصدر: {source_name}\n{text}",
+                    metadata={
+                        "source": source_name,
+                        "format": format_label,
+                        "doc_kind": "dynamic",
+                        "source_type": source_type,
+                        "crop": record.get("crop", ""),
+                        "axis": record.get("axis", GENERAL_AXIS.id),
+                        "axis_label": axis_label(record.get("axis", GENERAL_AXIS.id)),
+                        "section": section,
+                        "ingested_at": now_iso,
+                    },
+                )
             )
-        self.collection.upsert(ids=ids, documents=docs, metadatas=metas)
-        return len(ids)
+        if not chunks:
+            return 0
+        self._delete_source(source_name)
+        self.store.append(chunks)
+        self.refresh_index()
+        self._upsert_vectors(chunks)
+        return len(chunks)
 
-    def retrieve(self, query: str, top_k: int = 6, min_similarity: float = 0.25) -> list[dict[str, Any]]:
-        if self.collection.count() == 0:
+    # ------------------------------------------------------------------ retrieval
+
+    def _vector_hits(
+        self, query: str, limit: int, min_similarity: float, where: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        if not self.vector_enabled or self.collection is None:
             return []
-        n_results = min(top_k, self.collection.count())
-        res = self.collection.query(
-            query_texts=[query],
-            n_results=n_results,
-            include=["documents", "metadatas", "distances"],
-        )
-        docs = (res.get("documents") or [[]])[0]
-        metas = (res.get("metadatas") or [[]])[0]
-        dists = (res.get("distances") or [[]])[0]
-        ids = (res.get("ids") or [[]])[0]
-
-        ranked: list[dict[str, Any]] = []
-        for chunk_id, doc, meta, dist in zip(ids, docs, metas, dists):
-            similarity = max(0.0, 1.0 - float(dist))
+        total = self.collection_count
+        if total == 0:
+            return []
+        try:
+            arguments: dict[str, Any] = {
+                "query_texts": [query],
+                "n_results": min(max(limit, 1), total),
+                "include": ["documents", "metadatas", "distances"],
+            }
+            if where:
+                arguments["where"] = where
+            result = self.collection.query(**arguments)
+        except Exception as exc:
+            self.vector_error = f"{type(exc).__name__}: {exc}"
+            return []
+        ids = (result.get("ids") or [[]])[0]
+        documents = (result.get("documents") or [[]])[0]
+        metadatas = (result.get("metadatas") or [[]])[0]
+        distances = (result.get("distances") or [[]])[0]
+        hits: list[dict[str, Any]] = []
+        for chunk_id, document, metadata, distance in zip(ids, documents, metadatas, distances):
+            similarity = max(0.0, 1.0 - float(distance))
             if similarity < min_similarity:
                 continue
-            item: dict[str, Any] = {
-                "id": chunk_id,
-                "text": doc,
-                "source": (meta or {}).get("source", "unknown"),
-                "format": (meta or {}).get("format", "TXT"),
-                "section": (meta or {}).get("section", ""),
-                "source_type": (meta or {}).get("source_type", "local_file"),
-                "ingested_at": (meta or {}).get("ingested_at", ""),
-                "similarity": round(similarity, 4),
+            hits.append(
+                {
+                    "id": chunk_id,
+                    "text": document,
+                    "similarity": round(similarity, 4),
+                    "metadata": dict(metadata or {}),
+                    "retriever": "vector",
+                }
+            )
+        return hits
+
+    @staticmethod
+    def _passes_filters(item: dict[str, Any], crop: str | None, axis: str | None, doc_kinds: set[str] | None) -> bool:
+        if crop and item.get("crop") != crop:
+            return False
+        if axis and item.get("axis") != axis:
+            return False
+        if doc_kinds and item.get("doc_kind") not in doc_kinds:
+            return False
+        return True
+
+    def retrieve(
+        self,
+        query: str,
+        top_k: int | None = None,
+        min_similarity: float | None = None,
+        min_lexical_score: float | None = None,
+        crop: str | None = None,
+        axis: str | None = None,
+        doc_kinds: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return the best chunks for a question, fused across both retrievers.
+
+        An empty list means nothing in the association's files clears the floors.
+        """
+        query = (query or "").strip()
+        if not query:
+            return []
+        top_k = top_k or settings.rag_top_k
+        min_similarity = settings.rag_min_similarity if min_similarity is None else min_similarity
+        min_lexical_score = (
+            settings.rag_min_lexical_score if min_lexical_score is None else min_lexical_score
+        )
+        pool = max(top_k * 4, 20)
+
+        coverage = self.lexical.query_coverage(query)
+        detected_crops = self.detect_crops(query)
+        gate = check_evidence_gate(query, coverage, crops=detected_crops)
+        if not gate.answerable:
+            # Nothing to retrieve: the question is outside what these files cover.
+            return []
+
+        intended_axes = set(gate.axes)
+        intended_crops = set(detected_crops)
+
+        # A named crop scopes both retrievers. Otherwise a rare crop name competes with
+        # hundreds of chunks that merely share a common word and can fall outside the pool.
+        allowed_ids: set[str] | None = None
+        where: dict[str, Any] | None = None
+        if intended_crops:
+            allowed_ids = {
+                chunk["chunk_id"] for chunk in self.chunks if chunk.get("crop") in intended_crops
             }
-            if (meta or {}).get("video_url"):
-                item["video_url"] = meta["video_url"]
-                item["video_title"] = meta.get("video_title", "")
-                item["video_topic"] = meta.get("video_topic", "")
-                item["video_duration"] = meta.get("video_duration", "")
-            ranked.append(item)
-        return ranked
+            if allowed_ids:
+                where = {"crop": {"$in": sorted(intended_crops)}}
+            else:
+                allowed_ids = None
 
-    @staticmethod
-    def _sliding_chunks(text: str, max_chars: int = 900, overlap: int = 140) -> list[str]:
-        clean = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-        if len(clean) <= max_chars:
-            return [clean]
-        chunks = []
-        start = 0
-        while start < len(clean):
-            end = min(len(clean), start + max_chars)
-            chunks.append(clean[start:end])
-            if end >= len(clean):
-                break
-            start = max(start + 1, end - overlap)
-        return chunks
+        lexical_hits = [
+            hit
+            for hit in self.lexical.search(query, top_k=pool, allowed_ids=allowed_ids)
+            if hit.score >= min_lexical_score
+        ]
+        # A third, tightly scoped pass: this crop on the axis asked about. Long video
+        # summaries mentioning the crop can crowd the global pool, and this guarantees the
+        # crop's own record for that axis is considered.
+        axis_scoped_hits: list[Any] = []
+        if intended_crops and intended_axes:
+            axis_ids = {
+                chunk["chunk_id"]
+                for chunk in self.chunks
+                if chunk.get("crop") in intended_crops and chunk.get("axis") in intended_axes
+            }
+            if axis_ids:
+                axis_scoped_hits = [
+                    hit
+                    for hit in self.lexical.search(query, top_k=pool, allowed_ids=axis_ids)
+                    if hit.score >= min_lexical_score * 0.5
+                ]
 
-    @staticmethod
-    def _flatten_json_records(data: Any, prefix: str = "Root") -> list[tuple[str, str]]:
-        out: list[tuple[str, str]] = []
-        if isinstance(data, dict):
-            for key, val in data.items():
-                if isinstance(val, list):
-                    for idx, item in enumerate(val, start=1):
-                        if isinstance(item, dict):
-                            label = (
-                                item.get("pest_or_disease")
-                                or item.get("topic")
-                                or item.get("investment")
-                                or f"{key} #{idx}"
-                            )
-                            body = "; ".join(
-                                f"{k}: {json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}"
-                                for k, v in item.items()
-                            )
-                            out.append((str(label), f"{key} — {label}: {body}"))
-                        else:
-                            out.append((f"{key}[{idx}]", f"{key}: {item}"))
-                elif isinstance(val, dict):
-                    out.extend(AgronomyRAGPipeline._flatten_json_records(val, prefix=f"{prefix}.{key}"))
-        return out
+        vector_hits = self._vector_hits(query, pool, min_similarity, where=where)
+
+        fused: dict[str, dict[str, Any]] = {}
+        for rank, hit in enumerate(lexical_hits, start=1):
+            chunk = hit.chunk
+            item = {
+                "id": chunk["chunk_id"],
+                "text": chunk["text"],
+                "source": chunk["source"],
+                "doc_kind": chunk["doc_kind"],
+                "crop": chunk["crop"],
+                "axis": chunk["axis"],
+                "axis_label": chunk["axis_label"],
+                "section": chunk["section"],
+                "format": chunk["metadata"].get("format", ""),
+                "source_type": chunk["metadata"].get("source_type", "local_file"),
+                "lexical_score": hit.score,
+                "similarity": None,
+                "score": 1.0 / (RRF_K + rank),
+                "retrievers": ["lexical"],
+            }
+            for key in ("video_url", "video_title", "video_topic", "video_duration"):
+                if key in chunk["metadata"]:
+                    item[key] = chunk["metadata"][key]
+            fused[item["id"]] = item
+
+        for rank, hit in enumerate(axis_scoped_hits, start=1):
+            chunk = hit.chunk
+            contribution = 1.5 / (RRF_K + rank)
+            existing = fused.get(chunk["chunk_id"])
+            if existing is not None:
+                existing["score"] += contribution
+                if "axis_scoped" not in existing["retrievers"]:
+                    existing["retrievers"].append("axis_scoped")
+                continue
+            fused[chunk["chunk_id"]] = {
+                "id": chunk["chunk_id"],
+                "text": chunk["text"],
+                "source": chunk["source"],
+                "doc_kind": chunk["doc_kind"],
+                "crop": chunk["crop"],
+                "axis": chunk["axis"],
+                "axis_label": chunk["axis_label"],
+                "section": chunk["section"],
+                "format": chunk["metadata"].get("format", ""),
+                "source_type": chunk["metadata"].get("source_type", "local_file"),
+                "lexical_score": hit.score,
+                "similarity": None,
+                "score": contribution,
+                "retrievers": ["axis_scoped"],
+            }
+
+        for rank, hit in enumerate(vector_hits, start=1):
+            metadata = hit["metadata"]
+            existing = fused.get(hit["id"])
+            contribution = 1.0 / (RRF_K + rank)
+            if existing is not None:
+                existing["score"] += contribution
+                existing["similarity"] = hit["similarity"]
+                existing["retrievers"].append("vector")
+                continue
+            item = {
+                "id": hit["id"],
+                "text": hit["text"],
+                "source": metadata.get("source", ""),
+                "doc_kind": metadata.get("doc_kind", ""),
+                "crop": metadata.get("crop", ""),
+                "axis": metadata.get("axis", ""),
+                "axis_label": metadata.get("axis_label", ""),
+                "section": metadata.get("section", ""),
+                "format": metadata.get("format", ""),
+                "source_type": metadata.get("source_type", "local_file"),
+                "lexical_score": 0.0,
+                "similarity": hit["similarity"],
+                "score": contribution,
+                "retrievers": ["vector"],
+            }
+            for key in ("video_url", "video_title", "video_topic", "video_duration"):
+                if key in metadata:
+                    item[key] = metadata[key]
+            fused[item["id"]] = item
+
+        for item in fused.values():
+            item["score"] *= DOC_KIND_WEIGHTS.get(item.get("doc_kind", ""), 1.0)
+            if intended_crops and item.get("crop") in intended_crops:
+                item["score"] += CROP_INTENT_BONUS
+                item["crop_intent"] = True
+            if intended_axes and item.get("axis") in intended_axes:
+                item["score"] += AXIS_INTENT_BONUS
+                item["axis_intent"] = True
+            item["score"] = round(item["score"], 6)
+
+        results = [
+            item for item in fused.values() if self._passes_filters(item, crop, axis, doc_kinds)
+        ]
+
+        if intended_crops:
+            # A named crop is decisive: answering about another crop is worse than saying
+            # the files do not cover this one.
+            same_crop = [item for item in results if item.get("crop") in intended_crops]
+            if same_crop:
+                results = same_crop
+                if intended_axes and not any(item.get("axis") in intended_axes for item in results):
+                    # The crop exists but has no record on the axis asked about.
+                    return []
+
+        results.sort(key=lambda item: item["score"], reverse=True)
+        return results[:top_k]
+
+    # ------------------------------------------------------------------ diagnostics
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "chunks": self.store.count(),
+            "vectors_enabled": self.vector_enabled,
+            "vector_error": self.vector_error,
+            "collection_count": self.collection_count,
+            "embedding_model": settings.embedding_model,
+            "lexical_ready": self.lexical.n_docs > 0,
+            "min_similarity": settings.rag_min_similarity,
+            "min_lexical_score": settings.rag_min_lexical_score,
+            "evidence_gate": {
+                "hard_coverage_floor": HARD_COVERAGE_FLOOR,
+                "topicless_coverage_floor": TOPICLESS_COVERAGE_FLOOR,
+            },
+            "sources": self.store.stats()["by_source"],
+        }
