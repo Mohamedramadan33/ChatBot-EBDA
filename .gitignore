@@ -29,3 +29,26 @@ env/
 *.log
 .DS_Store
 Thumbs.db
+
+# ---------------------------------------------------------------------------
+# Association data files must never be committed again.
+# They are loaded at runtime from DATA_DIR (see data/README.md).
+# ---------------------------------------------------------------------------
+data/*.csv
+data/*.json
+data/*.pdf
+data/*.md
+data/*.xlsx
+!data/README.md
+!data/example_crop_record.csv
+
+# Local retrieval state (chunk store, Chroma, SQLite)
+.local_store/
+chunks.db
+
+# Credentials, ever
+.env
+.env.*
+!.env.example
+*.pem
+*.key
