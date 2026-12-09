@@ -57,7 +57,7 @@ def test_a_refused_message_is_not_counted():
     assert limiter.check("u1", now).allowed is True
     for _ in range(5):
         assert limiter.check("u1", now).allowed is False
-    assert limiter.snapshot("u1")["used_today"] == 1
+    assert limiter.snapshot("u1", now)["used_today"] == 1
 
 
 def test_counters_roll_over_at_midnight():

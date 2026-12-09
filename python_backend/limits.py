@@ -92,9 +92,9 @@ class UserLimiter:
             self._global_count += 1
             return LimitDecision(True)
 
-    def snapshot(self, user_id: str) -> dict[str, int]:
+    def snapshot(self, user_id: str, now: float | None = None) -> dict[str, int]:
         """Counters for one user, for the health endpoint. Never returns user lists."""
-        today = time.strftime("%Y-%m-%d", time.localtime())
+        today = time.strftime("%Y-%m-%d", time.localtime(time.time() if now is None else now))
         with self._lock:
             self._roll_day(today)
             key = (user_id or "unknown").strip().lower() or "unknown"
