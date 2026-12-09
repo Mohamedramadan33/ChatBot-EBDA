@@ -396,7 +396,7 @@ async def health_check() -> dict[str, Any]:
 @app.get("/chat", response_class=HTMLResponse)
 async def chat_page() -> str:
     """The web face of the bot: same advisor turn as WhatsApp and Messenger."""
-    return render_chat_page()
+    return render_chat_page(demo=settings.demo_mode)
 
 
 @app.post("/api/chat")

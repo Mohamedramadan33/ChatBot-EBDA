@@ -23,6 +23,9 @@ class Settings:
         default_factory=lambda: _env("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
     )
 
+    # Demo mode: the page says plainly that the corpus is synthetic.
+    demo_mode: bool = field(default_factory=lambda: _env("DEMO_MODE").lower() in {"1", "true", "yes", "on"})
+
     # Local zero-cost storage paths
     data_dir: str = field(default_factory=lambda: _env("DATA_DIR", "./data"))
     chroma_persist_dir: str = field(
