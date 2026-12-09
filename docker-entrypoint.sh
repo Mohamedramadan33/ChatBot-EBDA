@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Starts the bot. On a host where the association's files are not mounted, it can pull
+# them from a private Hugging Face dataset first, so the files never sit in a public
+# Space's git history.
+set -euo pipefail
+DATA_DIR="${DATA_DIR:-/data}"
+mkdir -p "$DATA_DIR"
+
+if [ -n "${HF_DATA_REPO:-}" ] && [ -n "${HF_TOKEN:-}" ] && [ -z "$(ls -A "$DATA_DIR" 2>/dev/null | head -1)" ]; then
+  echo "fetching knowledge base from dataset ${HF_DATA_REPO}"
+  files=$(curl -s -H "Authorization: Bearer ${HF_TOKEN}" \
+    "https://huggingface.co/api/datasets/${HF_DATA_REPO}/tree/main" \
+    | python -c "import sys,json;print('\n'.join(i['path'] for i in json.load(sys.stdin) if i.get('type')=='file'))")
+  for f in $files; do
+    echo "  - $f"
+    curl -sL -H "Authorization: Bearer ${HF_TOKEN}" \
+      "https://huggingface.co/datasets/${HF_DATA_REPO}/resolve/main/${f}" -o "${DATA_DIR}/$(basename "$f")"
+  done
+fi
+
+echo "knowledge files in ${DATA_DIR}:"; ls -l "$DATA_DIR" || true
+exec python -m uvicorn python_backend.main:app --host 0.0.0.0 --port "${PORT:-8000}"
