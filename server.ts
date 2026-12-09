@@ -957,31 +957,97 @@ async function parseLocalFileToChunks(filePath: string): Promise<VectorChunk[]> 
   return created;
 }
 
-async function embedTextsSafely(texts: string[]): Promise<Array<number[] | undefined>> {
-  if (!texts.length || !process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === "MY_GEMINI_API_KEY") {
-    return texts.map(() => undefined);
-  }
-  try {
-    const ai = getGenAIClient();
-    const out: Array<number[] | undefined> = new Array(texts.length).fill(undefined);
-    const concurrency = 6;
-    for (let i = 0; i < texts.length; i += concurrency) {
-      const slice = texts.slice(i, i + concurrency);
-      await Promise.all(
-        slice.map(async (text, offset) => {
-          const res = await ai.models.embedContent({
-            model: "gemini-embedding-2-preview",
-            contents: text,
-          });
-          out[i + offset] = res.embeddings?.[0]?.values;
-        })
-      );
+let embeddingCooldownUntil = 0;
+let embeddingCooldownNoticeAt = 0;
+let kbSyncInFlight: Promise<{ files: number; chunks: number }> | null = null;
+let kbResumeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function hasConfiguredGeminiKey(): boolean {
+  const key = (process.env.GEMINI_API_KEY || "").trim();
+  return Boolean(key && key !== "MY_GEMINI_API_KEY");
+}
+
+function isEmbeddingQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  const lower = msg.toLowerCase();
+  return (
+    msg.includes("429") ||
+    msg.includes("RESOURCE_EXHAUSTED") ||
+    lower.includes("quota") ||
+    lower.includes("rate-limit") ||
+    lower.includes("rate limit")
+  );
+}
+
+function extractRetryCooldownMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  const m =
+    msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i) ||
+    msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+  if (m?.[1]) {
+    const sec = Math.ceil(Number(m[1]));
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.min(180_000, Math.max(60_000, (sec + 3) * 1000));
     }
-    return out;
-  } catch (err) {
-    console.warn("Embedding fallback to lexical scoring:", err instanceof Error ? err.message : err);
-    return texts.map(() => undefined);
   }
+  return 65_000;
+}
+
+async function embedTextsSafely(
+  texts: string[],
+  options?: { maxItems?: number; batchSize?: number; interBatchDelayMs?: number }
+): Promise<Array<number[] | undefined>> {
+  const out: Array<number[] | undefined> = new Array(texts.length).fill(undefined);
+  if (!texts.length || !hasConfiguredGeminiKey()) {
+    return out;
+  }
+  if (Date.now() < embeddingCooldownUntil) {
+    return out;
+  }
+
+  const ai = getGenAIClient();
+  const limit = Math.min(texts.length, Math.max(1, options?.maxItems ?? texts.length));
+  const batchSize = Math.max(1, Math.min(25, options?.batchSize ?? 20));
+  const interBatchDelayMs = Math.max(0, options?.interBatchDelayMs ?? 350);
+
+  for (let i = 0; i < limit; i += batchSize) {
+    if (Date.now() < embeddingCooldownUntil) break;
+    const slice = texts.slice(i, Math.min(limit, i + batchSize));
+    try {
+      const res = await ai.models.embedContent({
+        model: "gemini-embedding-2-preview",
+        // Wrap each text in its own Content object so gemini-embedding-2 embeds each chunk separately in one batch call
+        contents: slice.map((text) => ({ role: "user", parts: [{ text }] })),
+      });
+      const embs = res.embeddings || [];
+      for (let offset = 0; offset < slice.length && offset < embs.length; offset++) {
+        const vals = embs[offset]?.values;
+        if (Array.isArray(vals) && vals.length > 0) {
+          out[i + offset] = vals;
+        }
+      }
+      if (i + batchSize < limit && interBatchDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, interBatchDelayMs));
+      }
+    } catch (err) {
+      if (isEmbeddingQuotaError(err)) {
+        const waitMs = extractRetryCooldownMs(err);
+        embeddingCooldownUntil = Date.now() + waitMs;
+        if (Date.now() - embeddingCooldownNoticeAt > 30_000) {
+          embeddingCooldownNoticeAt = Date.now();
+          console.log(
+            `[RAG] Embedding quota cooldown (${Math.ceil(waitMs / 1000)}s); lexical RAG active without interruption.`
+          );
+        }
+        break;
+      }
+      console.log(
+        `[RAG] Embedding batch skipped; lexical scoring active (${err instanceof Error ? err.message.slice(0, 120) : "transient issue"}).`
+      );
+      break;
+    }
+  }
+  return out;
 }
 
 function cosineSimilarity(a?: number[], b?: number[]): number {
@@ -1064,29 +1130,54 @@ function buildBuiltinDemoGoogleSheetChunks(): {
   };
 }
 
-async function syncLocalKnowledgeBase(forceReembed = false): Promise<{ files: number; chunks: number }> {
+async function runSyncLocalKnowledgeBase(forceReembed = false): Promise<{ files: number; chunks: number }> {
   await fsp.mkdir(DATA_DIR, { recursive: true });
   await fsp.mkdir(STORE_DIR, { recursive: true });
 
-  let existingById = new Map<string, VectorChunk>();
-  const dynamicChunks: VectorChunk[] = [];
+  if (kbResumeTimer) {
+    clearTimeout(kbResumeTimer);
+    kbResumeTimer = null;
+  }
 
-  if (!forceReembed && fs.existsSync(VECTOR_STORE_FILE)) {
-    try {
-      const saved = JSON.parse(await fsp.readFile(VECTOR_STORE_FILE, "utf8")) as VectorChunk[];
-      for (const c of saved) {
-        existingById.set(c.id, c);
-        if (c.source_type !== "local_file") {
-          dynamicChunks.push(c);
+  let existingById = new Map<string, VectorChunk>();
+  const dynamicChunksById = new Map<string, VectorChunk>();
+
+  if (!forceReembed) {
+    if (fs.existsSync(VECTOR_STORE_FILE)) {
+      try {
+        const saved = JSON.parse(await fsp.readFile(VECTOR_STORE_FILE, "utf8")) as VectorChunk[];
+        for (const c of saved) {
+          existingById.set(c.id, c);
+          if (c.source_type !== "local_file") {
+            dynamicChunksById.set(c.id, c);
+          }
         }
+      } catch {
+        existingById = new Map();
       }
-    } catch {
-      existingById = new Map();
+    }
+    for (const c of vectorChunks) {
+      const prev = existingById.get(c.id);
+      if ((!prev?.embedding || prev.embedding.length === 0) && c.embedding?.length) {
+        existingById.set(c.id, c);
+      } else if (!prev) {
+        existingById.set(c.id, c);
+      }
+      if (c.source_type !== "local_file") {
+        const merged = existingById.get(c.id) || c;
+        dynamicChunksById.set(c.id, {
+          ...c,
+          embedding: c.embedding?.length ? c.embedding : merged.embedding,
+          ingested_at: merged.ingested_at || c.ingested_at,
+        });
+      }
     }
   }
 
+  const dynamicChunks = Array.from(dynamicChunksById.values());
+
   // Ensure the built-in Organic Demo Google Sheet is always available for instant testing
-  const hasAnyGoogleSheet = dynamicChunks.some((c) => c.source_type === "google_sheet");
+  const hasAnyGoogleSheet = dynamicChunks.some((c) => c.source_type === "google_sheet" && c.format === "GOOGLE_SHEET");
   if (!hasAnyGoogleSheet) {
     const demo = buildBuiltinDemoGoogleSheetChunks();
     dynamicChunks.push(...demo.chunks);
@@ -1129,8 +1220,13 @@ async function syncLocalKnowledgeBase(forceReembed = false): Promise<{ files: nu
     }
   });
 
-  if (missingTexts.length > 0) {
-    const computed = await embedTextsSafely(missingTexts);
+  if (missingTexts.length > 0 && hasConfiguredGeminiKey() && Date.now() >= embeddingCooldownUntil) {
+    // Cap each sync cycle to <= 80 chunks (4 batched requests of 20) to stay safely under Free Tier 100 RPM
+    const computed = await embedTextsSafely(missingTexts, {
+      maxItems: 80,
+      batchSize: 20,
+      interBatchDelayMs: 350,
+    });
     missingIndices.forEach((chunkIdx, i) => {
       if (computed[i]) {
         allChunks[chunkIdx].embedding = computed[i];
@@ -1141,7 +1237,31 @@ async function syncLocalKnowledgeBase(forceReembed = false): Promise<{ files: nu
   vectorChunks = allChunks;
   await saveVectorStore();
   ebdaVideosCatalog = await loadEbdaVideosCatalog();
+
+  const remainingMissing = allChunks.filter((c) => !c.embedding || c.embedding.length === 0).length;
+  if (remainingMissing > 0 && hasConfiguredGeminiKey()) {
+    const delayMs = Math.max(65_000, embeddingCooldownUntil - Date.now() + 2500);
+    kbResumeTimer = setTimeout(() => {
+      kbResumeTimer = null;
+      syncLocalKnowledgeBase(false).catch(() => {});
+    }, delayMs);
+    kbResumeTimer.unref?.();
+  }
+
   return { files: fileCount, chunks: vectorChunks.length };
+}
+
+async function syncLocalKnowledgeBase(forceReembed = false): Promise<{ files: number; chunks: number }> {
+  if (kbSyncInFlight && !forceReembed) {
+    return kbSyncInFlight;
+  }
+  const run = runSyncLocalKnowledgeBase(forceReembed).finally(() => {
+    if (kbSyncInFlight === run) {
+      kbSyncInFlight = null;
+    }
+  });
+  kbSyncInFlight = run;
+  return run;
 }
 
 async function upsertDynamicChunks(
@@ -1205,16 +1325,22 @@ function retrieveRelevantChunksFast(query: string, topK = 4): RetrievedCitation[
 async function retrieveRelevantChunks(query: string, topK = 6): Promise<RetrievedCitation[]> {
   if (!vectorChunks.length) return [];
   let queryEmb: number[] | undefined;
-  try {
-    const embRes = await Promise.race([
-      embedTextsSafely([query]),
-      new Promise<Array<number[] | undefined>>((resolve) =>
-        setTimeout(() => resolve([undefined]), 900)
-      ),
-    ]);
-    queryEmb = embRes[0];
-  } catch {
-    queryEmb = undefined;
+  const hasEmbeddedChunks =
+    Date.now() >= embeddingCooldownUntil &&
+    hasConfiguredGeminiKey() &&
+    vectorChunks.some((c) => c.embedding && c.embedding.length > 0);
+  if (hasEmbeddedChunks) {
+    try {
+      const embRes = await Promise.race([
+        embedTextsSafely([query]),
+        new Promise<Array<number[] | undefined>>((resolve) =>
+          setTimeout(() => resolve([undefined]), 900)
+        ),
+      ]);
+      queryEmb = embRes[0];
+    } catch {
+      queryEmb = undefined;
+    }
   }
 
   const scored = vectorChunks.map((chunk) => {
@@ -1903,39 +2029,60 @@ async function initPersistentStores(): Promise<void> {
     }
   }
 
-  // Ensure all 67 crops + all 7 EBDA ToR Topics + all 11 FAQs are indexed in vectorChunks for hybrid RAG
+  // Ensure all 67 crops + all 7 EBDA ToR Topics + all 11 FAQs preserve cached embeddings in vectorChunks
+  const cachedById = new Map(vectorChunks.map((c) => [c.id, c]));
   const dbSourceLabel = "قاعدة بيانات نباتات الجمعية المصرية للزراعة الحيوية (67 محصول)";
   const torSourceLabel = "مرجع الجمعية المصرية للزراعة الحيوية (EBDA) واقتصاد المحبة (EoL)";
   const nowIso = new Date().toISOString();
-  const plantChunks: VectorChunk[] = plantsDatabase.map((p) => ({
-    id: `assoc_plant_${p.id}`,
-    source: dbSourceLabel,
-    format: "CSV_DATABASE",
-    section: `${p.name} (${p.category})`,
-    source_type: "google_sheet",
-    text: p.full_reference_text,
-    ingested_at: nowIso,
-  }));
+  const plantChunks: VectorChunk[] = plantsDatabase.map((p) => {
+    const id = `assoc_plant_${p.id}`;
+    const prev = cachedById.get(id);
+    const sameText = prev?.text === p.full_reference_text;
+    return {
+      id,
+      source: dbSourceLabel,
+      format: "CSV_DATABASE",
+      section: `${p.name} (${p.category})`,
+      source_type: "google_sheet",
+      text: p.full_reference_text,
+      ingested_at: sameText && prev?.ingested_at ? prev.ingested_at : nowIso,
+      embedding: sameText ? prev?.embedding : undefined,
+    };
+  });
 
-  const torTopicChunks: VectorChunk[] = TOR_SEVEN_TOPICS.map((t) => ({
-    id: `ebda_tor_topic_${t.id}`,
-    source: torSourceLabel,
-    format: "EBDA_TOR",
-    section: t.shortTitle,
-    source_type: "public_db",
-    text: `${t.shortTitle} (${t.subtopicsLabel}):\n${t.generalGuideArabic}`,
-    ingested_at: nowIso,
-  }));
+  const torTopicChunks: VectorChunk[] = TOR_SEVEN_TOPICS.map((t) => {
+    const id = `ebda_tor_topic_${t.id}`;
+    const text = `${t.shortTitle} (${t.subtopicsLabel}):\n${t.generalGuideArabic}`;
+    const prev = cachedById.get(id);
+    const sameText = prev?.text === text;
+    return {
+      id,
+      source: torSourceLabel,
+      format: "EBDA_TOR",
+      section: t.shortTitle,
+      source_type: "public_db",
+      text,
+      ingested_at: sameText && prev?.ingested_at ? prev.ingested_at : nowIso,
+      embedding: sameText ? prev?.embedding : undefined,
+    };
+  });
 
-  const torFaqChunks: VectorChunk[] = TOR_ELEVEN_FAQS.map((f) => ({
-    id: `ebda_tor_faq_${f.id}`,
-    source: torSourceLabel,
-    format: "EBDA_FAQ",
-    section: f.buttonLabel,
-    source_type: "public_db",
-    text: `${f.buttonLabel}\n${f.answerArabic}`,
-    ingested_at: nowIso,
-  }));
+  const torFaqChunks: VectorChunk[] = TOR_ELEVEN_FAQS.map((f) => {
+    const id = `ebda_tor_faq_${f.id}`;
+    const text = `${f.buttonLabel}\n${f.answerArabic}`;
+    const prev = cachedById.get(id);
+    const sameText = prev?.text === text;
+    return {
+      id,
+      source: torSourceLabel,
+      format: "EBDA_FAQ",
+      section: f.buttonLabel,
+      source_type: "public_db",
+      text,
+      ingested_at: sameText && prev?.ingested_at ? prev.ingested_at : nowIso,
+      embedding: sameText ? prev?.embedding : undefined,
+    };
+  });
 
   vectorChunks = [
     ...plantChunks,
@@ -1949,8 +2096,10 @@ async function initPersistentStores(): Promise<void> {
     ),
   ];
 
-  // Run full local file sync & background embeddings asynchronously without blocking port 3000
-  syncLocalKnowledgeBase(false).catch((e) => console.warn("Background KB sync warning:", e));
+  // Run rate-limited local file sync & incremental background embeddings without blocking port 3000
+  syncLocalKnowledgeBase(false).catch((e) =>
+    console.log("[RAG] Deferred background KB sync:", e instanceof Error ? e.message : e)
+  );
 }
 
 async function startServer() {
