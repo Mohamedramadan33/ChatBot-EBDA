@@ -3,7 +3,7 @@
 # them from a private Hugging Face dataset first, so the files never sit in a public
 # Space's git history.
 set -euo pipefail
-DATA_DIR="${DATA_DIR:-/data}"
+DATA_DIR="${DATA_DIR:-$PWD/data}"
 mkdir -p "$DATA_DIR"
 
 if [ -n "${HF_DATA_REPO:-}" ] && [ -n "${HF_TOKEN:-}" ] && [ -z "$(ls -A "$DATA_DIR" 2>/dev/null | head -1)" ]; then
