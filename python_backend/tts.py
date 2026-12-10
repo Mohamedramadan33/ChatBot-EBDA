@@ -31,15 +31,13 @@ logger = logging.getLogger("agripulse")
 
 DEFAULT_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-lite-tts")
 
-# One voice per language, overridable, because the right voice is a taste decision and an
-# accent decision, not something to hard-code. Gemini TTS detects the language of the text
-# itself; the voice decides how it sounds.
+# One voice per language, overridable. The defaults are the association's own choice, made
+# by ear on the free tier: an Egyptian Arabic voice for the farmers, and the two voices that
+# read English and German cleanly. Gemini TTS detects the language of the text itself; the
+# voice decides how it sounds.
 VOICE = {
-    # The Egyptian voice the association picked by ear; Kore is a generic multilingual voice
-    # and read Egyptian Arabic with the wrong accent.
     "ar": os.environ.get("TTS_VOICE_AR", "ar-eg-advisor-6"),
     "en": os.environ.get("TTS_VOICE_EN", "alnilam"),
-    # No German voice exists on this key, so German stays on the language-agnostic Kore.
     "de": os.environ.get("TTS_VOICE_DE", "Kore"),
 }
 

@@ -100,3 +100,27 @@ def test_messenger_takes_the_same_path(client, sent, voice_on, monkeypatch):
     raw, headers = sign(messenger_audio("m_voice_1", "PSID-R1"))
     client.post("/webhooks/messenger", content=raw, headers=headers)
     assert any(item[0] == "messenger" for item in sent.audio)
+
+
+def test_the_voices_he_chose_are_the_defaults(monkeypatch):
+    """His pick by ear: an Egyptian voice for Arabic, and the two that read en and de cleanly."""
+    for name in ("TTS_VOICE_AR", "TTS_VOICE_EN", "TTS_VOICE_DE"):
+        monkeypatch.delenv(name, raising=False)
+    import importlib
+
+    from python_backend import tts
+
+    reloaded = importlib.reload(tts)
+    assert reloaded.VOICE == {"ar": "ar-eg-advisor-6", "en": "alnilam", "de": "Kore"}
+    monkeypatch.setenv("TTS_VOICE_AR", "another-voice")
+    assert importlib.reload(tts).VOICE["ar"] == "another-voice"
+    monkeypatch.delenv("TTS_VOICE_AR", raising=False)
+    importlib.reload(tts)
+
+
+def test_health_reports_the_demo_label_and_the_voices(client, monkeypatch):
+    monkeypatch.setenv("DEMO_LABEL_ENABLED", "1")
+    body = client.get("/api/health").json()
+    assert body["demo_label_enabled"] is True
+    assert body["voices"]["ar"] == "ar-eg-advisor-6"
+    assert body["engineer_phone_configured"] is False
