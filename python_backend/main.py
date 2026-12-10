@@ -18,7 +18,8 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from .admin_dashboard import aggregate, render_csv, render_dashboard
-from .answers import finalize_answer
+from . import demo_data, organic_guard
+from .answers import engineer_closing, finalize_answer, should_close, with_engineer_closing
 from .i18n import DEMO_LABEL, EMPTY_MESSAGE, RATE_LIMITED, detect_language, label_enabled
 from .rate_limit import key_for, limiter
 from .widget_embed import WIDGET_JS, render_embed_page
@@ -37,10 +38,13 @@ from .config import settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
 from .flow_engine import evaluate_flow_turn
 from .handoff import (
+    REASON_ASKED,
+    REASON_BEYOND_ORGANIC,
     ack as handoff_ack,
     destination as handoff_destination,
     detect as is_handoff_request,
     notification as handoff_notification,
+    split_marker as split_escalation_marker,
 )
 from .idempotency import is_duplicate
 from .media import download_url_bytes, download_whatsapp_media, transcribe_audio
@@ -112,6 +116,11 @@ _flow_states: dict[str, dict[str, Any]] = {}
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # The association's own services and guidance are seeded from the demo records only when
+    # the data directory holds nothing real, so the four domains are answerable from day one
+    # and the demo numbers stop the moment his files land.
+    seeded = demo_data.seed(settings.data_dir)
+    logger.info("Demo records: %s", seeded)
     stats = rag_pipeline.ingest_directory()
     logger.info(
         "Indexed %s chunks from %s files (vectors=%s)",
@@ -228,19 +237,45 @@ def _extractive_answer(hits: list[dict[str, Any]]) -> str:
     return f"{EXTRACTIVE_PREFIX}\n{best.get('text', '').strip()}"
 
 
-async def _handoff_turn(
-    session_id: str, channel: str, language: str, text: str
+def _escalation_details(session: dict[str, Any], text: str) -> tuple[str, str]:
+    """The crop and the governorate that travel with a handoff, when we know them."""
+    context = session.get("farm_context") or {}
+    try:
+        crops = rag_pipeline.detect_crops(text) if text else []
+    except Exception:
+        crops = []
+    crop = ", ".join(str(item) for item in crops) or str(context.get("primary_crops") or "")
+    governorate = str(context.get("region") or "")
+    return crop.strip()[:120], governorate.strip()[:120]
+
+
+async def _record_handoff(
+    session_id: str,
+    channel: str,
+    language: str,
+    question: str,
+    reason: str = REASON_ASKED,
+    crop: str = "",
+    governorate: str = "",
 ) -> dict[str, Any]:
-    """Log the request for a person, and pass it on when a destination is configured."""
+    """Log the request, and pass it on only when a destination is configured.
+
+    One path for both ways in: the farmer asking for a person, and an answer that concluded
+    the case is beyond organic control. Every escalation is logged with its reason, so the
+    dashboard shows how often the bot escalates, not only that someone asked.
+    """
     destination = handoff_destination()
     passed_on = False
     if destination:
         message = handoff_notification(
-            question=text,
+            question=question,
             recent_questions=store.recent_user_questions(session_id, limit=3),
             channel=channel,
             language=language,
             session_id=session_id,
+            crop=crop,
+            governorate=governorate,
+            reason=reason,
         )
         try:
             await dispatch_whatsapp_reply(destination, message, None)
@@ -253,11 +288,39 @@ async def _handoff_turn(
         session_id=session_id,
         channel=channel,
         language=language,
-        question=text,
+        question=question,
         destination=destination,
         passed_on=passed_on,
+        reason=reason,
+        crop=crop,
+        governorate=governorate,
     )
-    answer = format_message_for_channel(handoff_ack(language, passed_on), channel)
+    logger.info(
+        "Handoff recorded (reason=%s channel=%s language=%s passed_on=%s)",
+        reason,
+        channel,
+        language,
+        passed_on,
+    )
+    return {"passed_on": passed_on, "destination": destination, "reason": reason}
+
+
+async def _handoff_turn(
+    session_id: str, channel: str, language: str, text: str
+) -> dict[str, Any]:
+    """The farmer asked for a person: log it, pass it on when configured, say what happened."""
+    session = store.get_or_create_session(session_id, channel=channel)
+    crop, governorate = _escalation_details(session, text)
+    recorded = await _record_handoff(
+        session_id,
+        channel,
+        language,
+        text,
+        reason=REASON_ASKED,
+        crop=crop,
+        governorate=governorate,
+    )
+    answer = format_message_for_channel(handoff_ack(language, recorded["passed_on"]), channel)
     store.append_message(session_id=session_id, role="user", content=text)
     assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
     return {
@@ -270,7 +333,7 @@ async def _handoff_turn(
         "language": language,
         "citations": [],
         "has_evidence": False,
-        "handoff": {"passed_on": passed_on, "destination": destination},
+        "handoff": recorded,
     }
 
 
@@ -420,11 +483,63 @@ async def run_advisor_turn(
     if not raw_answer:
         raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved)
 
+    # A case the model judges to be beyond organic control: the marker it was told to write
+    # is the decision. It never reaches the farmer, and the same handoff path as a request
+    # for a person carries it, with the crop and the governorate when we know them.
+    raw_answer, escalated = split_escalation_marker(raw_answer)
+
+    # The organic ceiling, enforced a second time on the text itself: the prompt asks for it,
+    # this check is what makes it true. A tripped answer never reaches the farmer; the organic
+    # route goes instead, and the trip is logged with what the model actually wrote.
+    if organic_guard.enabled():
+        trips = organic_guard.find_banned(raw_answer)
+        if trips:
+            guarded = organic_guard.fallback_answer(raw_answer, retrieved, language)
+            organic_guard.record_trip(
+                trips,
+                original=raw_answer,
+                replaced=guarded,
+                session_id=session_id,
+                channel=channel,
+                language=language,
+            )
+            raw_answer = guarded
+
     finalized = finalize_answer(raw_answer, retrieved, channel=channel, language=language)
     answer_text = format_message_for_channel(finalized["answer"], channel=channel)
     if has_image:
         # One photo is not a diagnosis; every photo answer says so, in its own language.
         answer_text = f"{answer_text}\n\n{vision_caveat(language)}"
+
+    # An answer the files do not cover, and a case beyond organic control, both close the
+    # same way: the best next step is an association engineer, with the number when it is
+    # configured. CLOSE_EVERY_ANSWER in answers.py extends that to every answer.
+    answer_text = with_engineer_closing(
+        answer_text,
+        language=language,
+        grounded=finalized["has_evidence"],
+        escalated=escalated,
+    )
+    handoff_record: dict[str, Any] | None = None
+    if escalated:
+        crop, governorate = _escalation_details(session, text or query)
+        handoff_record = await _record_handoff(
+            session_id,
+            channel,
+            language,
+            text or query,
+            reason=REASON_BEYOND_ORGANIC,
+            crop=crop,
+            governorate=governorate,
+        )
+        logger.warning(
+            "Escalated to an association engineer (channel=%s language=%s crop=%s governorate=%s)",
+            channel,
+            language,
+            crop or "-",
+            governorate or "-",
+        )
+
     latency_ms = int((time.perf_counter() - started) * 1000)
 
     store.append_message(session_id=session_id, role="user", content=text or query)
@@ -462,6 +577,8 @@ async def run_advisor_turn(
     # A voice note cannot carry a sources line or the demo label, so the spoken part is the
     # answer itself and those two go out underneath it as one short text message.
     footer_parts = [finalized["sources_block"].strip()]
+    if should_close(finalized["has_evidence"], escalated):
+        footer_parts.append(engineer_closing(language))
     if label_enabled():
         footer_parts.append(DEMO_LABEL[language])
     voice_footer = "\n\n".join(part for part in footer_parts if part)
@@ -479,6 +596,7 @@ async def run_advisor_turn(
         "language": language,
         "citations": finalized["citations"],
         "has_evidence": finalized["has_evidence"],
+        "handoff": handoff_record,
         "retrieved": [
             {
                 "source": hit.get("source"),
@@ -885,6 +1003,8 @@ async def admin_dashboard(
             headers={"Content-Disposition": 'attachment; filename="ebda-answers.csv"'},
         )
     snapshot = aggregate(answers, feedback, handoffs)
+    snapshot["organic_trips"] = organic_guard.recent_trips(limit=20)
+    snapshot["organic_trip_count"] = organic_guard.count_trips()
     return Response(
         content=render_dashboard(snapshot, language=lang, storage_path=store.db_path),
         media_type="text/html; charset=utf-8",

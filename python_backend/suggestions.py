@@ -1,19 +1,29 @@
 """Follow-up questions built from what retrieval actually returned.
 
-A suggestion is only offered when the association's own files hold a chunk for the same
-crop on the axis the suggestion asks about, and when the question would pass the same
-evidence gate a farmer's own question has to pass. So the three questions under an answer
-are answerable from the same records the answer came from, never from general knowledge:
-a suggested question the files cannot answer is worse than no suggestion at all.
+A suggestion is only offered when the association's own files hold a chunk for the subject
+the suggestion asks about, and when the question would pass the same evidence gate a
+member's own question has to pass. So the three questions under an answer are answerable
+from the same records the answer came from, never from general knowledge: a suggested
+question the files cannot answer is worse than no suggestion at all.
 
-The corpus is Arabic, so the check runs on the Arabic probe for the axis. The question the
-farmer sees is written in the language of the answer.
+The association answers on four fronts (see `domains.py`): its own services, diseases and
+pests, education and training, and the growing itself. The follow-ups stay on the front the
+answer came from, because that is the front the person is already asking about: a question
+about course dates is followed by course questions, a question about a tomato disease by
+disease questions, and a question about irrigation by the other agronomic axes of the same
+crop. A crop is named in the question only when the answer was about a crop; the
+association's service and training records are not about a plant, and their questions are
+not pushed through crop vocabulary they never used.
+
+The corpus is Arabic, so the answerability check runs on the Arabic probe. The question the
+member sees is written in the language of the answer.
 """
 from __future__ import annotations
 
 import re
 from typing import Any
 
+from .domains import domain_for_hits
 from .evidence_gate import check as check_evidence_gate
 from .i18n import DEFAULT_LANGUAGE, SUPPORTED
 
@@ -25,14 +35,13 @@ HEADER = {
     "de": "Weitere Fragen aus denselben Dateien:",
 }
 
-# The seven axes the files are organised by, each with the question a farmer would ask
-# about it, in the three languages we answer in, and the Arabic probe used for the check.
+# The agronomic axes of a crop record, each with the question a farmer would ask about it,
+# in the three languages we answer in, and the Arabic probe used for the check.
 AXES: tuple[str, ...] = (
     "environment",
     "seeds",
     "irrigation",
     "fertilization",
-    "pest_control",
     "harvest",
     "post_harvest",
 )
@@ -136,6 +145,100 @@ PROBES_NO_CROP: dict[str, str] = {
     "post_harvest": "التخزين والنقل بعد الحصاد",
 }
 
+# The association's own services and its training programme: records that are not about a
+# plant, so these questions name no crop. Each entry carries the axis its chunk must have
+# and the Arabic probe the gate is asked about.
+DOMAIN_TOPICS: dict[str, tuple[dict[str, str], ...]] = {
+    "services": (
+        {
+            "axis": "services",
+            "probe": "شروط العضوية والاشتراك في الجمعية",
+            "ar": "إيه شروط العضوية في الجمعية؟",
+            "en": "What are the conditions for membership?",
+            "de": "Welche Voraussetzungen gelten für die Mitgliedschaft?",
+        },
+        {
+            "axis": "services",
+            "probe": "رسوم الاشتراك السنوي وقيمة التجديد",
+            "ar": "رسوم الاشتراك السنوي كام؟",
+            "en": "How much is the annual subscription?",
+            "de": "Wie hoch ist der Jahresbeitrag?",
+        },
+        {
+            "axis": "services",
+            "probe": "الخدمات التي تقدمها الجمعية للأعضاء",
+            "ar": "إيه الخدمات اللي الجمعية بتقدمها للأعضاء؟",
+            "en": "Which services does the association offer its members?",
+            "de": "Welche Leistungen bietet der Verband seinen Mitgliedern?",
+        },
+        {
+            "axis": "services",
+            "probe": "التواصل مع خدمة الأعضاء والدعم الفني",
+            "ar": "إزاي أتواصل مع خدمة الأعضاء؟",
+            "en": "How do I reach member support?",
+            "de": "Wie erreiche ich die Mitgliederbetreuung?",
+        },
+    ),
+    "education": (
+        {
+            "axis": "education",
+            "probe": "خطوات التعامل مع المرض أول ما يظهر في الحقل",
+            "ar": "إزاي أتصرف أول ما أشوف المرض في الحقل؟",
+            "en": "What do I do first when I see the disease in the field?",
+            "de": "Was mache ich zuerst, wenn ich die Krankheit im Feld sehe?",
+        },
+        {
+            "axis": "education",
+            "probe": "تشخيص الفرق بين المرض ونقص العناصر",
+            "ar": "إزاي أتأكد إن المشكلة مرض مش نقص عناصر؟",
+            "en": "How do I tell a disease from a nutrient deficiency?",
+            "de": "Wie unterscheide ich eine Krankheit von einem Nährstoffmangel?",
+        },
+        {
+            "axis": "education",
+            "probe": "طريقة تطبيق العلاج العضوي وتغطية الأوراق",
+            "ar": "إزاي أطبق العلاج العضوي صح وأغطي الورق كله؟",
+            "en": "How do I apply the organic treatment properly?",
+            "de": "Wie wende ich die organische Behandlung richtig an?",
+        },
+        {
+            "axis": "education",
+            "probe": "متابعة الحقل بعد العلاج وتسجيل النتيجة",
+            "ar": "إزاي أتابع الحقل بعد العلاج وأسجل النتيجة؟",
+            "en": "How do I follow the field up after treatment and record it?",
+            "de": "Wie kontrolliere ich das Feld nach der Behandlung und dokumentiere es?",
+        },
+    ),
+}
+
+# Diseases and pests are one axis in the files, so the follow-ups ask about it from the
+# angles a farmer actually needs next: what it looks like, how to treat it, how to prevent
+# it. The plainest framing is the last fallback, because it is the closest to what the
+# answer already said.
+PROTECTION_TOPICS: tuple[dict[str, str], ...] = (
+    {
+        "axis": "pest_control",
+        "probe": "أعراض الآفات والأمراض على {crop}",
+        "ar": "إيه أعراض الآفات والأمراض اللي بتصيب {crop}؟",
+        "en": "Which symptoms do pests and diseases cause on this crop?",
+        "de": "Welche Symptome verursachen Schädlinge und Krankheiten an dieser Kultur?",
+    },
+    {
+        "axis": "pest_control",
+        "probe": "علاج الحشرات عضوياً في {crop}",
+        "ar": "إزاي أعالج الحشرات اللي بتصيب {crop} عضوياً؟",
+        "en": "How do I treat insects on this crop organically?",
+        "de": "Wie behandle ich Insekten an dieser Kultur organisch?",
+    },
+    {
+        "axis": "pest_control",
+        "probe": "الوقاية من أمراض {crop} قبل الإصابة",
+        "ar": "إيه الوقاية من أمراض {crop} قبل الإصابة؟",
+        "en": "How is this crop protected before an infestation?",
+        "de": "Wie wird diese Kultur vor einem Befall geschützt?",
+    },
+)
+
 RATING_HINT = {
     "ar": "لو الإجابة عجبتك اكتب (مفيدة)، ولو مش عاجباك اكتب (مش مفيدة)، والتقييم بيتسجل على آخر إجابة.",
     "en": "If the answer helped, reply with (helpful); if it did not, reply with (not helpful). The rating is saved against the last answer.",
@@ -163,6 +266,8 @@ _UNHELPFUL = {
 }
 _THUMBS_UP = {"\U0001F44D", "\U0001F44D\uFE0F", "\u2764", "\u2764\uFE0F"}
 _THUMBS_DOWN = {"\U0001F44E", "\U0001F44E\uFE0F"}
+
+_NO_CROP_WORD = {"ar": "المحصول", "en": "this crop", "de": "diese Kultur"}
 
 
 def _lang(language: str | None) -> str:
@@ -219,6 +324,20 @@ def _probe(axis: str, crop: str) -> str:
     return PROBES_NO_CROP[axis]
 
 
+def _fill(template: str, crop: str, language: str) -> str:
+    """Put the crop into a topic's question, or say "the crop" when there is none."""
+    lang = _lang(language)
+    if "{crop}" not in template:
+        return template
+    if crop and (lang == "ar" or not _ARABIC_SCRIPT.search(crop)):
+        return template.format(crop=crop)
+    return template.replace("{crop}", _NO_CROP_WORD[lang])
+
+
+def _probe_text(template: str, crop: str) -> str:
+    return template.format(crop=crop) if crop else template.replace("{crop}", _NO_CROP_WORD["ar"])
+
+
 def _corpus_has(rag: Any, crop: str, axis: str) -> bool:
     """Does any chunk carry this crop on this axis? Falls back to the lexical index."""
     chunks = getattr(rag, "chunks", None)
@@ -233,7 +352,7 @@ def _corpus_has(rag: Any, crop: str, axis: str) -> bool:
     if lexical is None:
         return False
     try:
-        hits = lexical.search(_probe(axis, crop), top_k=8)
+        hits = lexical.search(_probe_text(PROBES.get(axis, "{crop}"), crop), top_k=8)
     except Exception:
         return False
     for hit in hits:
@@ -244,19 +363,45 @@ def _corpus_has(rag: Any, crop: str, axis: str) -> bool:
     return False
 
 
-def _passes_gate(rag: Any, crop: str, axis: str) -> bool:
+def _passes_gate_text(rag: Any, probe: str) -> bool:
     """Would the pipeline answer this question, or decline it as out of domain?"""
     lexical = getattr(rag, "lexical", None)
     detect_crops = getattr(rag, "detect_crops", None)
     if lexical is None or not callable(detect_crops):
         return True
-    probe = _probe(axis, crop)
     try:
         coverage = lexical.query_coverage(probe)
         crops = detect_crops(probe)
         return bool(check_evidence_gate(probe, coverage, crops=crops).answerable)
     except Exception:
         return True
+
+
+def _passes_gate(rag: Any, crop: str, axis: str) -> bool:
+    return _passes_gate_text(rag, _probe(axis, crop))
+
+
+def _collect(
+    topics: tuple[dict[str, str], ...] | list[dict[str, str]],
+    rag: Any,
+    crop: str,
+    lang: str,
+    limit: int,
+) -> list[str]:
+    """Keep the topics the files can actually answer, in order, without duplicates."""
+    questions: list[str] = []
+    for topic in topics:
+        if len(questions) >= limit:
+            break
+        axis = topic["axis"]
+        if rag is not None and not _corpus_has(rag, crop, axis):
+            continue
+        if rag is not None and not _passes_gate_text(rag, _probe_text(topic["probe"], crop)):
+            continue
+        question = _fill(topic[lang], crop, lang)
+        if question not in questions:
+            questions.append(question)
+    return questions
 
 
 def build_suggestions(
@@ -267,9 +412,11 @@ def build_suggestions(
 ) -> list[str]:
     """Two or three next questions, each answerable from the same files.
 
-    Order: the crop that was answered first, then the axes the files cover that the answer
-    did not already deal with, so the suggestions open a new direction instead of repeating
-    the answer. An empty list means nothing could be verified, and nothing is offered.
+    The follow-ups stay on the front the answer came from: services for a services answer,
+    diseases and pests for a disease answer, training for a training answer, and the other
+    agronomic axes of the same crop for a growing answer (the axis just answered comes last,
+    so the suggestions open a new direction instead of repeating the answer). An empty list
+    means nothing could be verified, and nothing is offered.
     """
     if not hits:
         return []
@@ -285,23 +432,38 @@ def build_suggestions(
         if axis in AXES and axis not in answered_axes:
             answered_axes.append(axis)
 
-    if not crops:
-        crops = [""]
+    crop = crops[0] if crops else ""
+    domain = domain_for_hits(hits)
 
+    if domain in ("services", "education"):
+        # Not about a plant: no crop in the question, and none is required in the chunk.
+        return _collect(DOMAIN_TOPICS[domain], rag, "", lang, limit)
+
+    if domain == "protection":
+        topics: list[dict[str, str]] = [dict(topic) for topic in PROTECTION_TOPICS]
+        topics.append({
+            "axis": "pest_control",
+            "probe": PROBES["pest_control"],
+            "ar": TEMPLATES["pest_control"]["ar"],
+            "en": TEMPLATES["pest_control"]["en"],
+            "de": TEMPLATES["pest_control"]["de"],
+        })
+        return _collect(topics, rag, crop, lang, limit)
+
+    # The growing itself, or a corpus that names no axis at all: one question per agronomic
+    # axis of the crop that was answered.
     ordered_axes = [axis for axis in AXES if axis not in answered_axes] + list(answered_axes)
-    questions: list[str] = []
-    for crop in crops[:1]:
-        for axis in ordered_axes:
-            if len(questions) >= limit:
-                return questions
-            if rag is not None and not _corpus_has(rag, crop, axis):
-                continue
-            if rag is not None and not _passes_gate(rag, crop, axis):
-                continue
-            question = _question(axis, crop, lang)
-            if question not in questions:
-                questions.append(question)
-    return questions
+    topics = [
+        {
+            "axis": axis,
+            "probe": PROBES[axis],
+            "ar": TEMPLATES[axis]["ar"],
+            "en": TEMPLATES[axis]["en"],
+            "de": TEMPLATES[axis]["de"],
+        }
+        for axis in ordered_axes
+    ]
+    return _collect(topics, rag, crop, lang, limit)
 
 
 def render_suggestions_block(questions: list[str], language: str | None = None) -> str:

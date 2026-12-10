@@ -144,7 +144,10 @@ def test_chat_declines_what_the_files_do_not_cover(api):
     )
     payload = response.json()
     assert payload["has_evidence"] is False
-    assert "مفيش في ملفات الجمعية" in payload["answer"]
+    # The disclaimer is gone: the farmer is not told what the bot cannot do, and the answer
+    # closes by naming an association engineer instead. No number, because none is configured.
+    assert "مفيش في ملفات الجمعية" not in payload["answer"]
+    assert "أفضل حاجة إنك تكلم مهندس من الجمعية" in payload["answer"]
 
 
 def test_chat_routes_registration_but_keeps_questions_in_rag(api):

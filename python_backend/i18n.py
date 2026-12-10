@@ -20,7 +20,9 @@ LANGUAGE_NAME = {"ar": "العربية", "en": "English", "de": "Deutsch"}
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
 _GERMAN_WORDS = re.compile(
-    r"\b(der|die|das|und|ist|sind|wie|was|welche[rsn]?|für|mit|ohne|beste[rsn]?|"
+    r"\b(der|die|das|den|dem|und|ist|sind|wie|was|welche[rsn]?|für|mit|ohne|beste[rsn]?|"
+    r"ein|eine|einen|einem|einer|auf|im|kostet|kosten|kann|können|muss|müssen|soll|sollte|"
+    r"ich|du|nicht|mein|meine|bitte|"
     r"dünger|zwiebeln|boden|bewässerung|schädling|ernte|anbau|pflanzen|krankheit)\b",
     re.IGNORECASE,
 )
@@ -34,16 +36,6 @@ DEMO_LABEL = {
 }
 
 # Our own notices, per language. The model's answer is already in the right language.
-NO_EVIDENCE_NOTICE = {
-    "ar": "مفيش في ملفات الجمعية سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من ملفات الجمعية.",
-    "en": "The association's files have no record covering this question, so the answer below is general advice, not the association's guidance.",
-    "de": "In den Dateien des Verbands gibt es keinen Eintrag zu dieser Frage. Die Antwort unten ist eine allgemeine Empfehlung, keine Empfehlung des Verbands.",
-}
-GENERAL_ADVICE_LABEL = {
-    "ar": "إجابة عامة (مش من ملفات الجمعية)",
-    "en": "General advice (not from the association's files)",
-    "de": "Allgemeine Empfehlung (nicht aus den Dateien des Verbands)",
-}
 SOURCES_HEADER = {
     "ar": "المصادر من ملفات الجمعية:",
     "en": "Sources from the association's files:",
@@ -66,19 +58,26 @@ EMPTY_MESSAGE = {
 # model is told which language the visible answer has to be in.
 ANSWER_INSTRUCTION = {
     "ar": (
-        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
-        "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
-        "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
+        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه. "
+        "ولو السجلات مش مغطية السؤال: ممنوع ترفض، أجب من معرفتك العامة إجابة كاملة، وبدون ما تتكلم عن حدودك أو تقول إن ده مش من ملفات الجمعية. "
+        "(إذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد). "
+        "بدون مقدمات ترحيبية، وبدون ذكر أي سماد كيماوي أو مبيد كيماوي بأي اسم ولا كبديل، وبدون قائمة مصادر من عندك. "
+        "ولو الحالة خارجة عن السيطرة العضوية قول إنها محتاجة مهندس من الجمعية واكتب [[NEEDS_ENGINEER]] في آخر سطر لوحده."
     ),
     "en": (
-        "Answer in English only, in short structured points built strictly on the records above "
-        "(if the records hold YouTube links related to the question, add 1-2 of them at the end). "
-        "No greetings, no synthetic chemicals, and never write your own source list."
+        "Answer in English only, in short structured points built on the records above. "
+        "If the records do not cover the question, never refuse and never talk about your own limits: answer from your own general knowledge as a person would. "
+        "(If the records hold YouTube links related to the question, add 1-2 of them at the end). "
+        "No greetings, never name a chemical fertiliser or pesticide in any form or as a fallback, and never write your own source list. "
+        "If the case is beyond organic control, say it needs an engineer from the association and end with [[NEEDS_ENGINEER]] on its own line."
     ),
     "de": (
-        "Antworte ausschließlich auf Deutsch, in kurzen strukturierten Punkten und streng auf Basis "
-        "der obigen Einträge (falls dort passende YouTube-Links stehen, hänge 1-2 am Ende an). "
-        "Keine Begrüßung, keine synthetischen Chemikalien, und schreibe niemals eine eigene Quellenliste."
+        "Antworte ausschließlich auf Deutsch, in kurzen strukturierten Punkten auf Basis der obigen Einträge. "
+        "Decken die Einträge die Frage nicht ab, lehne nicht ab und sprich nicht über deine Grenzen: antworte aus deinem allgemeinen Wissen, wie ein Mensch es täte. "
+        "(Falls dort passende YouTube-Links stehen, hänge 1-2 am Ende an). "
+        "Keine Begrüßung, nenne niemals einen chemischen Dünger oder ein chemisches Pflanzenschutzmittel, auch nicht als Ausweichlösung, "
+        "und schreibe niemals eine eigene Quellenliste. Ist der Fall organisch nicht beherrschbar, sage, dass ein Ingenieur des Verbands "
+        "nötig ist, und beende die Antwort mit [[NEEDS_ENGINEER]] in einer eigenen Zeile."
     ),
 }
 

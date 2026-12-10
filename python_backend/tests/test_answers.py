@@ -1,12 +1,16 @@
-"""Answer assembly: citations come from the chunks, and honesty when there is none."""
+"""Answer assembly: citations come from the chunks, and no label when there is none.
+
+An answer the files do not cover is not labelled as general advice: it reads as an answer,
+and the closing line in `answers.with_engineer_closing` offers the association's engineer.
+"""
 from __future__ import annotations
 
 from python_backend.answers import (
-    GENERAL_ADVICE_LABEL,
-    NO_EVIDENCE_MARKER,
+    CLOSING_WITHOUT_PHONE,
     build_sources_block,
     citation_lines,
     finalize_answer,
+    with_engineer_closing,
 )
 
 
@@ -49,24 +53,29 @@ def test_answer_with_evidence_gets_a_sources_block():
     assert "الطماطم · الري" in result["answer"]
 
 
-def test_answer_without_evidence_is_labelled_as_general():
-    result = finalize_answer("نصيحة عامة عن الري.", [])
+def test_answer_without_evidence_is_left_as_written():
+    result = finalize_answer("نصيحة عن الري.", [])
     assert result["has_evidence"] is False
-    assert NO_EVIDENCE_MARKER in result["answer"]
-    assert GENERAL_ADVICE_LABEL in result["answer"]
+    assert result["answer"] == "نصيحة عن الري."
     assert result["citations"] == []
 
 
 def test_empty_answer_without_evidence_still_says_something():
     result = finalize_answer("", [])
     assert result["answer"].strip()
-    assert NO_EVIDENCE_MARKER in result["answer"]
 
 
-def test_the_notice_is_not_duplicated():
-    already = f"{NO_EVIDENCE_MARKER}\n\nنصيحة عامة."
-    result = finalize_answer(already, [])
-    assert result["answer"].count(NO_EVIDENCE_MARKER) == 1
+def test_an_ungrounded_answer_closes_with_the_engineer_line(monkeypatch):
+    monkeypatch.delenv("ENGINEER_PHONE", raising=False)
+    result = finalize_answer("نصيحة عن الري.", [])
+    closed = with_engineer_closing(result["answer"], "ar", grounded=result["has_evidence"])
+    assert closed.endswith(CLOSING_WITHOUT_PHONE["ar"])
+
+
+def test_a_grounded_answer_does_not_close_by_default():
+    result = finalize_answer("نقطتين عن الري.", [_hit()])
+    closed = with_engineer_closing(result["answer"], "ar", grounded=result["has_evidence"])
+    assert CLOSING_WITHOUT_PHONE["ar"] not in closed
 
 
 def test_sources_block_is_empty_without_hits():

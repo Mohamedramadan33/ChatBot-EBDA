@@ -95,6 +95,9 @@ class SessionAndFeedbackStore:
                     question TEXT NOT NULL DEFAULT '',
                     destination TEXT NOT NULL DEFAULT '',
                     passed_on INTEGER NOT NULL DEFAULT 0,
+                    reason TEXT NOT NULL DEFAULT '',
+                    crop TEXT NOT NULL DEFAULT '',
+                    governorate TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
                 """
@@ -115,6 +118,20 @@ class SessionAndFeedbackStore:
             ("has_evidence", "ALTER TABLE feedback ADD COLUMN has_evidence INTEGER NOT NULL DEFAULT 0"),
         ):
             if column not in existing:
+                conn.execute(ddl)
+
+        # `handoffs` gained why the request came in (the farmer asked for a person, or the
+        # answer concluded the case is beyond organic control) and the crop and governorate
+        # that go with it, so the dashboard can show escalations and not only requests.
+        handoff_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(handoffs)").fetchall()
+        }
+        for column, ddl in (
+            ("reason", "ALTER TABLE handoffs ADD COLUMN reason TEXT NOT NULL DEFAULT ''"),
+            ("crop", "ALTER TABLE handoffs ADD COLUMN crop TEXT NOT NULL DEFAULT ''"),
+            ("governorate", "ALTER TABLE handoffs ADD COLUMN governorate TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in handoff_columns:
                 conn.execute(ddl)
 
     def get_or_create_session(
@@ -396,6 +413,9 @@ class SessionAndFeedbackStore:
         question: str,
         destination: str = "",
         passed_on: bool = False,
+        reason: str = "",
+        crop: str = "",
+        governorate: str = "",
     ) -> dict[str, Any]:
         """Record the request whether or not a destination was configured to receive it."""
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -404,9 +424,10 @@ class SessionAndFeedbackStore:
             conn.execute(
                 """
                 INSERT INTO handoffs (
-                    handoff_id, session_id, channel, language, question, destination, passed_on, created_at
+                    handoff_id, session_id, channel, language, question, destination, passed_on,
+                    reason, crop, governorate, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     handoff_id,
@@ -416,6 +437,9 @@ class SessionAndFeedbackStore:
                     (question or "")[:1000],
                     destination,
                     1 if passed_on else 0,
+                    reason,
+                    crop,
+                    governorate,
                     now,
                 ),
             )
