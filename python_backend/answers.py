@@ -1,25 +1,91 @@
-"""Deterministic answer assembly: citations, and honesty when there is no evidence.
+"""Deterministic answer assembly: citations, and the closing line that offers an engineer.
 
-The model never writes its own source list. Citations are built from the retrieved
-chunks here, so an answer can only cite a document that actually exists in the chunk
-store, with the crop and axis it came from. When retrieval finds nothing above the
-floors, the answer is labelled as general advice instead of being presented as the
-association's guidance.
+The model never writes its own source list. Citations are built from the retrieved chunks
+here, so an answer can only cite a document that actually exists in the chunk store, with
+the crop and axis it came from.
+
+An answer the files do not cover is not labelled as general advice. The farmer is not told
+about the bot's limits; the answer reads like a person answering, and it closes by naming
+the best next step: talk to an association engineer, with the number when one is configured.
+A case beyond organic control closes the same way.
+
+The closing line is one function, so turning it on for every answer is one constant:
+`CLOSE_EVERY_ANSWER`.
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from . import i18n
 
-NO_EVIDENCE_NOTICE = (
-    "مفيش في ملفات الجمعية سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من ملفات الجمعية."
-)
-NO_EVIDENCE_MARKER = "مفيش في ملفات الجمعية سجل يغطي السؤال ده"
-GENERAL_ADVICE_LABEL = "إجابة عامة (مش من ملفات الجمعية)"
+# One line to flip: True closes every answer with the engineer line, not only the ungrounded
+# ones and the escalations.
+CLOSE_EVERY_ANSWER = False
+
+ENGINEER_PHONE_ENV = "ENGINEER_PHONE"
+
 SOURCES_HEADER = "المصادر من ملفات الجمعية:"
 
 MAX_CITED_SOURCES = 3
+
+# Plain text, digits only: on WhatsApp and Messenger a bare number is tappable and copyable
+# on its own, and a link or a button is more than the message needs.
+CLOSING_WITH_PHONE = {
+    "ar": "أفضل حاجة إنك تكلم مهندس من الجمعية على الرقم {phone}.",
+    "en": "The best thing is to talk to an engineer from the association on {phone}.",
+    "de": "Am besten sprichst du mit einem Ingenieur des Verbands unter {phone}.",
+}
+
+CLOSING_WITHOUT_PHONE = {
+    "ar": "أفضل حاجة إنك تكلم مهندس من الجمعية.",
+    "en": "The best thing is to talk to an engineer from the association.",
+    "de": "Am besten sprichst du mit einem Ingenieur des Verbands.",
+}
+
+# Shown when there is nothing at all to say: the closing line on its own still helps.
+EMPTY_ANSWER = {
+    "ar": "محتاج أعرف المحصول والمشكلة اللي بتشوفها في الحقل عشان أساعدك.",
+    "en": "Tell me the crop and what you are seeing in the field, and I will help.",
+    "de": "Nenne mir die Kultur und was du im Feld siehst, dann helfe ich dir.",
+}
+
+
+def engineer_phone() -> str:
+    """The number the closing line offers, or empty when none is configured yet."""
+    return os.environ.get(ENGINEER_PHONE_ENV, "").strip()
+
+
+def engineer_closing(language: str = "ar") -> str:
+    """The closing sentence, with the number when ENGINEER_PHONE is set."""
+    lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
+    phone = engineer_phone()
+    if phone:
+        return CLOSING_WITH_PHONE[lang].format(phone=phone)
+    return CLOSING_WITHOUT_PHONE[lang]
+
+
+def should_close(grounded: bool, escalated: bool = False) -> bool:
+    """When the closing line is appended: an ungrounded answer, an escalation, or always."""
+    return CLOSE_EVERY_ANSWER or (not grounded) or escalated
+
+
+def with_engineer_closing(
+    answer: str,
+    language: str = "ar",
+    grounded: bool = True,
+    escalated: bool = False,
+) -> str:
+    """The answer with the closing line appended once, when it belongs."""
+    body = (answer or "").strip()
+    if not should_close(grounded, escalated):
+        return body
+    line = engineer_closing(language)
+    if not body:
+        return line
+    if line in body:
+        return body
+    return f"{body}\n\n{line}"
 
 
 def _describe(item: dict[str, Any]) -> str:
@@ -65,18 +131,19 @@ def finalize_answer(
     channel: str = "widget",
     language: str = "ar",
 ) -> dict[str, Any]:
-    """Attach citations, or label the answer as general when nothing was retrieved."""
+    """Attach the citations. An answer the files do not cover is left as the model wrote it.
+
+    `has_evidence` still travels with the answer, because the dashboard counts those
+    questions as gaps the association should fill. The farmer does not see a label: the
+    answer simply reads as an answer, and the closing line offers the engineer.
+    """
     answer = (raw_answer or "").strip()
     lang = language if language in i18n.SUPPORTED else i18n.detect_language(raw_answer)
-    notice = i18n.NO_EVIDENCE_NOTICE[lang]
-    general = i18n.GENERAL_ADVICE_LABEL[lang]
     has_evidence = bool(hits)
 
     if not has_evidence:
         if not answer:
-            answer = notice
-        elif NO_EVIDENCE_MARKER not in answer:
-            answer = f"{notice}\n\n{general}:\n{answer}"
+            answer = EMPTY_ANSWER[lang]
         return {
             "answer": answer,
             "has_evidence": False,

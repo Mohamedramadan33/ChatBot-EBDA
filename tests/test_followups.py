@@ -27,9 +27,16 @@ def test_only_axes_the_corpus_holds_are_suggested(stub_retrieval):
     assert len(questions) == 3
 
 
-def test_the_answered_axis_comes_last(stub_retrieval):
+def test_the_followups_stay_in_the_answered_domain(stub_retrieval):
+    # The answer cited a disease chunk, so every follow-up is a disease and pest question,
+    # not an irrigation or fertilisation one: the member stays on the front they asked about.
     questions = sug.build_suggestions(_hits(stub_retrieval), language="ar", rag=stub_retrieval)
-    assert questions[-1].startswith("الآفات")
+    assert questions
+    assert all(
+        any(word in question for word in ("الآفات", "أمراض", "الحشرات", "الوقاية"))
+        for question in questions
+    )
+    assert not any("الري" in question or "التسميد" in question or "الحصاد" in question for question in questions)
 
 
 def test_suggestions_follow_the_answer_language(stub_retrieval):

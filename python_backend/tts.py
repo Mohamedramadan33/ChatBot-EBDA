@@ -35,8 +35,11 @@ DEFAULT_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-lite-tts")
 # accent decision, not something to hard-code. Gemini TTS detects the language of the text
 # itself; the voice decides how it sounds.
 VOICE = {
-    "ar": os.environ.get("TTS_VOICE_AR", "Kore"),
-    "en": os.environ.get("TTS_VOICE_EN", "Kore"),
+    # The Egyptian voice the association picked by ear; Kore is a generic multilingual voice
+    # and read Egyptian Arabic with the wrong accent.
+    "ar": os.environ.get("TTS_VOICE_AR", "ar-eg-advisor-6"),
+    "en": os.environ.get("TTS_VOICE_EN", "alnilam"),
+    # No German voice exists on this key, so German stays on the language-agnostic Kore.
     "de": os.environ.get("TTS_VOICE_DE", "Kore"),
 }
 

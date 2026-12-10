@@ -5,7 +5,9 @@ old pipeline answered "what is the price of a kilo of tomatoes" from a tomato re
 Two cheap signals separate the two cases before any retrieval happens:
 
 * axis vocabulary - the question talks about soil, irrigation, fertiliser, pests,
-  harvest and so on, i.e. the subject the files actually cover;
+  harvest, membership, course dates and so on, i.e. a subject the files actually cover
+  (four domains: association services, diseases and pests, education and training, and
+  the growing itself);
 * vocabulary coverage - the share of the question's words (IDF-weighted) that appear
   anywhere in the files.
 
@@ -39,18 +41,23 @@ def check(
     axes: list[str] | None = None,
     crops: list[str] | None = None,
 ) -> GateDecision:
-    """A named crop plus an agronomic subject is in domain. Neither alone is enough.
+    """A named crop plus a subject the files cover is in domain. Neither alone is enough.
 
     "القمح بيتحصد إمتي" names a crop and an axis, so it is answerable even though the
     dialect verb is absent from the files. "كام سعر كيلو الطماطم" names a crop but no
-    agronomic subject, and shares too little of the files' vocabulary to be answered.
+    subject the files cover, and shares too little of the files' vocabulary to be answered.
+
+    A question with no crop at all is answerable when it uses a subject the files cover:
+    "مواعيد الدورات التدريبية إمتي" is an education question, and it is not pushed
+    through crop vocabulary it never used.
     """
     axes = detect_axes(query) if axes is None else axes
     crops = crops or []
     if crops and axes:
-        return GateDecision(True, "named crop and agronomic subject", axes, coverage)
+        return GateDecision(True, "named crop and a subject the files cover", axes, coverage)
     if coverage < HARD_COVERAGE_FLOOR:
         return GateDecision(False, "no shared vocabulary with the files", axes, coverage)
     if not axes and coverage < TOPICLESS_COVERAGE_FLOOR:
-        return GateDecision(False, "no agronomic subject in the question", axes, coverage)
+        return GateDecision(False, "no subject the files cover in the question", axes, coverage)
     return GateDecision(True, "in domain", axes, coverage)
+

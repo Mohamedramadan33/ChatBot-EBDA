@@ -33,7 +33,13 @@ TEXT = {
         "top": "أكتر الأسئلة تكراراً",
         "missing": "أسئلة الملفات ماغطتهاش (أول ملفات محتاجة تتضاف)",
         "downvoted": "إجابات اتقيّمت بسلبية",
-        "handoffs": "طلبات التحويل لشخص",
+        "handoffs": "طلبات التحويل لشخص والحالات اللي اتحولت لمهندس",
+        "escalated": "خارج السيطرة العضوية → مهندس",
+        "asked": "طلب شخص",
+        "escalations": "حالات اتحولت لمهندس",
+        "crop": "المحصول / المحافظة",
+        "trips": "إجابات اتوقفت عند الحد العضوي (ممنوع أي مدخل صناعي)",
+        "banned": "المدخل اللي اتذكر",
         "handed": "اتحول",
         "logged": "اتسجل بس",
         "langs": "التوزيع حسب اللغة",
@@ -64,7 +70,13 @@ TEXT = {
         "top": "Most asked questions",
         "missing": "Questions the files do not cover (the next files to add)",
         "downvoted": "Answers marked down",
-        "handoffs": "Requests for a person",
+        "handoffs": "Requests for a person, and cases escalated to an engineer",
+        "escalated": "Beyond organic control → engineer",
+        "asked": "Asked for a person",
+        "escalations": "cases escalated to an engineer",
+        "crop": "crop / governorate",
+        "trips": "Answers stopped at the organic ceiling (no synthetic input allowed)",
+        "banned": "Synthetic input named",
         "handed": "Passed on",
         "logged": "Logged only",
         "langs": "Split by language",
@@ -155,10 +167,20 @@ def aggregate(
                 "channel": row.get("channel") or "",
                 "language": row.get("language") or "",
                 "passed_on": bool(int(row.get("passed_on") or 0)),
+                "reason": row.get("reason") or "",
+                "crop": row.get("crop") or "",
+                "governorate": row.get("governorate") or "",
                 "created_at": row.get("created_at") or "",
             }
             for row in (handoffs or [])[:limit]
         ],
+        "escalations": sum(
+            1 for row in (handoffs or [])
+            if str(row.get("reason") or "") == "beyond_organic_control"
+        ),
+        "handoff_requests": sum(
+            1 for row in (handoffs or []) if str(row.get("reason") or "") != "beyond_organic_control"
+        ),
         "by_language": Counter(row.get("language") or "?" for row in answers).most_common(),
         "by_channel": Counter(row.get("channel") or "?" for row in answers).most_common(),
     }
@@ -244,12 +266,29 @@ def render_dashboard(snapshot: dict[str, Any], language: str = "ar", storage_pat
     handoff_rows = [
         [
             row["question"][:280],
+            t["escalated"] if str(row.get("reason") or "") == "beyond_organic_control" else t["asked"],
+            " · ".join(
+                part for part in (str(row.get("crop") or ""), str(row.get("governorate") or "")) if part
+            ),
             CHANNEL_NAME.get(row["channel"], row["channel"]),
             LANGUAGE_NAME.get(row["language"], row["language"]),
             t["handed"] if row["passed_on"] else t["logged"],
             _when(row["created_at"]),
         ]
         for row in snapshot.get("handoffs", [])
+    ]
+
+    trip_rows = [
+        [
+            _when(str(row.get("at") or "")),
+            LANGUAGE_NAME.get(str(row.get("language") or ""), str(row.get("language") or "")),
+            ", ".join(
+                str(item.get("label") or item.get("banned_id") or "")
+                for item in (row.get("banned") or [])
+            ),
+            (str(row.get("original_answer") or ""))[:280],
+        ]
+        for row in snapshot.get("organic_trips", [])
     ]
     lang_rows = [
         [LANGUAGE_NAME.get(name, name), count, _share(count, total)]
@@ -269,6 +308,7 @@ def render_dashboard(snapshot: dict[str, Any], language: str = "ar", storage_pat
             (t["up"], snapshot.get("up", 0)),
             (t["down"], snapshot.get("down", 0)),
             (t["no_evidence"], snapshot.get("no_evidence", 0)),
+            (t["escalations"], snapshot.get("escalations", 0)),
         )
     )
 
@@ -316,7 +356,10 @@ code {{ background: #eef2ec; padding: 1px 5px; border-radius: 5px; font-size: 12
 {table([t["question"], t["answer"], t["sources"], "", "", t["when"]], down_rows)}
 
 <h2>{_esc(t["handoffs"])}</h2>
-{table([t["question"], t["channel"], t["language"], "", t["when"]], handoff_rows)}
+{table([t["question"], "", t["crop"], t["channel"], t["language"], "", t["when"]], handoff_rows)}
+
+<h2>{_esc(t["trips"])}</h2>
+{table([t["when"], t["language"], t["banned"], t["answer"]], trip_rows)}
 
 <h2>{_esc(t["langs"])}</h2>
 {table(["", t["count"], "%"], lang_rows)}
