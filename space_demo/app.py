@@ -117,8 +117,13 @@ CSS = """
       background:linear-gradient(135deg,#1f6f43,#14512f) !important;border:0 !important;
       display:grid !important;place-items:center;}
 #sendbtn:hover{transform:translateY(-1px);}
-.starter{transition:transform .12s ease;}
+.starter{transition:transform .12s ease, box-shadow .12s ease;}
 .starter:hover{transform:translateY(-1px);}
+button.starter{background:#eef6f1 !important;border:1px solid #cfe3d7 !important;color:#14512f !important;
+  border-radius:999px !important;font-size:12.5px !important;font-weight:600 !important;
+  box-shadow:0 1px 2px rgba(20,60,40,.05) !important;}
+button.starter{width:100% !important;flex:1 1 100% !important;text-align:center;}
+button.starter:hover{background:#e2f0e8 !important;border-color:#a9cdb8 !important;}
 @keyframes fadeUp{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
 #chatbot .message-row{animation:fadeUp .3s ease-out both;padding:10px 12px !important;
       border-radius:14px !important;margin:6px 0 !important;}
@@ -127,6 +132,40 @@ CSS = """
 #chatbot .message-row .message{background:transparent !important;box-shadow:none !important;}
 #chatbot{border-radius:16px !important;box-shadow:inset 0 0 0 1px #e6eee8;}
 footer{opacity:.55;font-size:11px;}
+
+/* --- the rest of the surface, so it reads as one product --- */
+#chatbot .message-buttons{opacity:0;transition:opacity .18s ease;}
+#chatbot .message-row:hover .message-buttons{opacity:1;}
+#chatbot .message-buttons .icon-button{background:#ffffff !important;border:1px solid #dce7df !important;
+  border-radius:9px !important;box-shadow:0 1px 2px rgba(20,60,40,.08) !important;}
+#chatbot .message-buttons .icon-button:hover{background:#e8f3ec !important;border-color:#bfdcc9 !important;}
+
+footer[aria-label="Gradio footer navigation"]{margin-top:14px;padding-top:10px;
+  border-top:1px solid #e6eee8;justify-content:center;gap:16px;font-size:11px;opacity:.5;}
+footer[aria-label="Gradio footer navigation"] a{color:#14512f !important;text-decoration:none !important;}
+
+#lang label[data-testid$="-radio-label"]{border:1px solid #dce7df !important;border-radius:999px !important;
+  padding:7px 15px !important;background:#ffffff !important;transition:transform .15s ease, box-shadow .15s ease;
+  font-family:inherit !important;color:#16241c !important;}
+#lang label[data-testid$="-radio-label"]:hover{border-color:#9fc7ae !important;transform:translateY(-1px);}
+#lang label[data-testid$="-radio-label"].selected{background:#1f6f43 !important;border-color:#1f6f43 !important;
+  color:#ffffff !important;box-shadow:0 4px 12px rgba(20,60,40,.2);}
+#lang label[data-testid$="-radio-label"].selected span{color:#ffffff !important;}
+#lang label[data-testid$="-radio-label"] input{position:absolute !important;opacity:0 !important;
+  width:0 !important;height:0 !important;}
+
+#ask label.show_textbox_border{border-radius:14px !important;border:1px solid #dce7df !important;
+  background:#ffffff !important;box-shadow:0 1px 3px rgba(20,60,40,.05);
+  transition:border-color .15s ease, box-shadow .15s ease;}
+#ask label.show_textbox_border:focus-within{border-color:#1f6f43 !important;
+  box-shadow:0 0 0 3px rgba(31,111,67,.13) !important;}
+#ask textarea{font-family:inherit !important;font-size:15px !important;color:#16241c !important;}
+
+.gradio-container button, .gradio-container input, .gradio-container textarea{
+  font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",system-ui,sans-serif !important;}
+
+.progress-text{font-family:inherit !important;color:#14512f !important;font-size:12px !important;}
+.eta-bar{background:linear-gradient(90deg,#1f6f43,#5aa87c) !important;height:3px !important;border-radius:3px !important;}
 """
 
 HEADER = f"""
@@ -246,6 +285,7 @@ with gr.Blocks(title="Demo agronomy advisor") as demo:
         value="العربية",
         label="اللغة / Language / Sprache",
         show_label=True,
+        elem_id="lang",
     )
 
     chatbot = gr.Chatbot(
@@ -259,6 +299,7 @@ with gr.Blocks(title="Demo agronomy advisor") as demo:
 
     with gr.Row():
         textbox = gr.Textbox(
+            elem_id="ask",
             placeholder=TEXT["ar"]["placeholder"],
             show_label=False,
             container=False,
