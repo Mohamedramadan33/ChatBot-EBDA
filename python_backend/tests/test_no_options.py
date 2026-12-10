@@ -85,4 +85,7 @@ def test_voice_note_without_a_key_is_explicit(main_module):
     from python_backend.media import transcribe_audio
 
     assert asyncio.run(transcribe_audio(b"fake-audio", "audio/ogg")) == ""
-    assert "تعذر تفريغها" in main_module.VOICE_NOTE_UNREADABLE
+    # The notice became one message per language when the doors went trilingual; the
+    # Arabic text still says the same thing.
+    assert "تعذر تفريغها" in main_module.VOICE_NOTE_UNREADABLE["ar"]
+    assert set(main_module.VOICE_NOTE_UNREADABLE) == {"ar", "en", "de"}

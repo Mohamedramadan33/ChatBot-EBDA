@@ -4,20 +4,28 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from .admin_dashboard import aggregate, render_csv, render_dashboard
 from .answers import finalize_answer
+from .i18n import DEMO_LABEL, EMPTY_MESSAGE, RATE_LIMITED, detect_language, label_enabled
+from .rate_limit import key_for, limiter
+from .widget_embed import WIDGET_JS, render_embed_page
 from .channels import (
+    dispatch_messenger_audio,
     dispatch_messenger_reply,
+    dispatch_whatsapp_audio,
     dispatch_whatsapp_reply,
     parse_messenger_inbound,
     parse_payload,
@@ -28,6 +36,12 @@ from .channels import (
 from .config import settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
 from .flow_engine import evaluate_flow_turn
+from .handoff import (
+    ack as handoff_ack,
+    destination as handoff_destination,
+    detect as is_handoff_request,
+    notification as handoff_notification,
+)
 from .idempotency import is_duplicate
 from .media import download_url_bytes, download_whatsapp_media, transcribe_audio
 from .persona import (
@@ -39,12 +53,33 @@ from .rag_pipeline import AgronomyRAGPipeline
 from .registration import RegistrationStore
 from .router import menu_text, route_message
 from .session_store import SessionAndFeedbackStore
-from .vision import VISION_FALLBACK_ANSWER, VISION_QUERY_PLACEHOLDER, vision_prompt_suffix
+from . import tts
+from .suggestions import (
+    build_suggestions,
+    feedback_ack,
+    feedback_without_answer,
+    is_thumbs_signal,
+    pick_suggestion,
+    rating_hint,
+    render_suggestions_block,
+)
+from .vision import (
+    VISION_FALLBACK_ANSWER,
+    VISION_QUERY_PLACEHOLDER,
+    vision_caveat,
+    vision_prompt_suffix,
+)
 from .weather_advisory import spray_and_irrigation_advisory
 
 logger = logging.getLogger("agripulse")
 
 MAX_HISTORY_TURNS = 8
+
+# Meta treats a slow webhook response as a failed delivery and retries it. Retrieval plus
+# generation routinely takes longer than Meta waits, so when this is on the handler only
+# verifies the signature and de-duplicates, answers 200, and does the work afterwards.
+# Off by default, so the synchronous behaviour (and the tests that assert it) is unchanged.
+FAST_ACK = os.environ.get("WEBHOOK_FAST_ACK", "").strip().lower() in {"1", "true", "yes", "on"}
 EXTRACTIVE_PREFIX = "من ملفات الجمعية (مقتطف بدون موديل توليد):"
 
 
@@ -117,6 +152,8 @@ class FeedbackRequest(BaseModel):
     rating: int = Field(description="+1 for thumbs up, -1 for thumbs down")
     category: str = Field(default="general")
     comment: str = Field(default="")
+    channel: str = Field(default="")
+    language: str = Field(default="")
 
 
 class PromoteCorrectionRequest(BaseModel):
@@ -191,6 +228,52 @@ def _extractive_answer(hits: list[dict[str, Any]]) -> str:
     return f"{EXTRACTIVE_PREFIX}\n{best.get('text', '').strip()}"
 
 
+async def _handoff_turn(
+    session_id: str, channel: str, language: str, text: str
+) -> dict[str, Any]:
+    """Log the request for a person, and pass it on when a destination is configured."""
+    destination = handoff_destination()
+    passed_on = False
+    if destination:
+        message = handoff_notification(
+            question=text,
+            recent_questions=store.recent_user_questions(session_id, limit=3),
+            channel=channel,
+            language=language,
+            session_id=session_id,
+        )
+        try:
+            await dispatch_whatsapp_reply(destination, message, None)
+            passed_on = True
+        except Exception:
+            # A destination that cannot be reached must not lose the request: it is logged
+            # either way, and the farmer is told what actually happened.
+            logger.exception("Handoff notification to %s failed", destination)
+    store.log_handoff(
+        session_id=session_id,
+        channel=channel,
+        language=language,
+        question=text,
+        destination=destination,
+        passed_on=passed_on,
+    )
+    answer = format_message_for_channel(handoff_ack(language, passed_on), channel)
+    store.append_message(session_id=session_id, role="user", content=text)
+    assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
+    return {
+        "session_id": session_id,
+        "channel": channel,
+        "route": "handoff",
+        "message_id": assistant_message["message_id"],
+        "answer": answer,
+        "suggestions": [],
+        "language": language,
+        "citations": [],
+        "has_evidence": False,
+        "handoff": {"passed_on": passed_on, "destination": destination},
+    }
+
+
 async def run_advisor_turn(
     session_id: str,
     user_message: str,
@@ -214,6 +297,12 @@ async def run_advisor_turn(
 
     has_image = bool(image_base64 and image_base64.strip())
     text = (user_message or "").strip()
+    language = detect_language(text)
+
+    # 0. Asking for a person is not an agronomic question: it is logged, and sent to the
+    #    configured number when there is one.
+    if text and is_handoff_request(text):
+        return await _handoff_turn(session_id, channel, language, text)
 
     # 1. An open registration draft continues until it is finished or cancelled.
     if registrations.active_draft(session_id) and not has_image:
@@ -301,8 +390,13 @@ async def run_advisor_turn(
                 "farm_context": session["farm_context"],
             }
 
-    # 4. Retrieval is the entry point for the question itself.
-    query = text or VISION_QUERY_PLACEHOLDER
+    # 4. Retrieval is the entry point for the question itself. A photo with no caption
+    #    retrieves on the crop the farmer already told us about, if there is one.
+    crop_hint = str((session.get("farm_context") or {}).get("crop") or "").strip()
+    if has_image and not text and crop_hint:
+        query = f"{crop_hint} آفات وأمراض"
+    else:
+        query = text or VISION_QUERY_PLACEHOLDER
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
     history = store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
     prompt = build_rag_augmented_prompt(
@@ -310,6 +404,7 @@ async def run_advisor_turn(
         retrieved_chunks=retrieved,
         farm_context=session["farm_context"],
         channel=channel,
+        language=language,
     )
 
     image_parts: list[Any] = []
@@ -325,8 +420,11 @@ async def run_advisor_turn(
     if not raw_answer:
         raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved)
 
-    finalized = finalize_answer(raw_answer, retrieved, channel=channel)
+    finalized = finalize_answer(raw_answer, retrieved, channel=channel, language=language)
     answer_text = format_message_for_channel(finalized["answer"], channel=channel)
+    if has_image:
+        # One photo is not a diagnosis; every photo answer says so, in its own language.
+        answer_text = f"{answer_text}\n\n{vision_caveat(language)}"
     latency_ms = int((time.perf_counter() - started) * 1000)
 
     store.append_message(session_id=session_id, role="user", content=text or query)
@@ -347,13 +445,38 @@ async def run_advisor_turn(
             lines.append(f"- {title}{duration}: {video['video_url']}")
         answer_text = answer_text.rstrip() + "\n\nفيديوهات إرشادية من قناة الجمعية:\n" + "\n".join(lines)
 
+    suggestions = build_suggestions(retrieved, language=language, rag=rag_pipeline)
+    store.set_last_suggestions(session_id, suggestions)
+    store.log_answer(
+        message_id=assistant_message["message_id"],
+        session_id=session_id,
+        channel=channel,
+        language=language,
+        query_text=text or query,
+        assistant_text=answer_text,
+        has_evidence=finalized["has_evidence"],
+        suggestions=suggestions,
+        retrieved=retrieved,
+    )
+
+    # A voice note cannot carry a sources line or the demo label, so the spoken part is the
+    # answer itself and those two go out underneath it as one short text message.
+    footer_parts = [finalized["sources_block"].strip()]
+    if label_enabled():
+        footer_parts.append(DEMO_LABEL[language])
+    voice_footer = "\n\n".join(part for part in footer_parts if part)
+
     return {
         "session_id": session_id,
         "channel": channel,
         "route": "rag",
         "message_id": assistant_message["message_id"],
         "answer": answer_text,
+        "spoken_text": raw_answer,
+        "voice_footer": voice_footer,
         "quick_replies": ((flow_turn or {}).get("quick_replies") or []) if present_options else [],
+        "suggestions": suggestions,
+        "language": language,
         "citations": finalized["citations"],
         "has_evidence": finalized["has_evidence"],
         "retrieved": [
@@ -375,6 +498,19 @@ async def run_advisor_turn(
     }
 
 
+@app.get("/widget.js")
+async def widget_script() -> Response:
+    """The one line a site owner pastes into a page: this file builds the chat widget."""
+    return Response(content=WIDGET_JS, media_type="application/javascript; charset=utf-8")
+
+
+@app.get("/embed")
+async def embed_demo(request: Request, lang: str = Query(default="ar")) -> Response:
+    """Demo page showing the widget and the exact snippet to paste, in the page language."""
+    base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    return Response(content=render_embed_page(base_url, lang), media_type="text/html; charset=utf-8")
+
+
 @app.get("/api/health")
 async def health_check() -> dict[str, Any]:
     return {
@@ -394,8 +530,16 @@ async def health_check() -> dict[str, Any]:
 async def widget_chat_endpoint(req: ChatRequest) -> dict[str, Any]:
     has_text = bool(req.message and req.message.strip())
     has_image = bool(req.image_base64 and req.image_base64.strip())
+    language = detect_language(req.message)
     if not has_text and not has_image:
-        raise HTTPException(status_code=400, detail="يرجى كتابة سؤالك أو إرفاق صورة النبات للفحص.")
+        raise HTTPException(status_code=400, detail=EMPTY_MESSAGE[language])
+    limit_key = key_for("widget", req.external_user_id or req.session_id)
+    if not limiter.allow(limit_key):
+        raise HTTPException(
+            status_code=429,
+            detail=RATE_LIMITED[language],
+            headers={"Retry-After": str(limiter.retry_after(limit_key))},
+        )
     return await run_advisor_turn(
         session_id=req.session_id,
         user_message=req.message.strip() if has_text else "",
@@ -423,10 +567,50 @@ async def _resolve_channel_media(event: dict[str, Any]) -> tuple[bytes | None, s
     return None, default_mime
 
 
-VOICE_NOTE_UNREADABLE = (
-    "وصلت رسالتك الصوتية، لكن تعذر تفريغها الآن. "
-    "اكتب سؤالك نصاً وأنا أجاوبك من ملفات الجمعية."
-)
+VOICE_NOTE_UNREADABLE = {
+    "ar": (
+        "وصلت رسالتك الصوتية، لكن تعذر تفريغها الآن. "
+        "اكتب سؤالك نصاً وأنا أجاوبك من ملفات الجمعية."
+    ),
+    "en": (
+        "Your voice note arrived but could not be transcribed right now. "
+        "Type your question and I will answer it from the association's files."
+    ),
+    "de": (
+        "Deine Sprachnachricht ist angekommen, konnte aber gerade nicht verschriftlicht "
+        "werden. Schreib deine Frage als Text, dann antworte ich aus den Dateien des Verbands."
+    ),
+}
+
+
+async def _record_chat_rating(
+    event: dict[str, Any], channel: str, rating: int, text: str
+) -> dict[str, Any]:
+    """A rating typed on WhatsApp or Messenger applies to that session's newest answer."""
+    language = detect_language(text)
+    session_id = event["session_id"]
+    message_id = store.last_assistant_message_id(session_id)
+    base = {"session_id": session_id, "channel": channel, "citations": [], "has_evidence": False}
+    if not message_id:
+        return {
+            **base,
+            "route": "feedback",
+            "answer": format_message_for_channel(feedback_without_answer(language), channel),
+        }
+    store.record_feedback(
+        message_id=message_id,
+        session_id=session_id,
+        rating=rating,
+        category="thumbs",
+        comment="",
+        channel=channel,
+        language=language,
+    )
+    return {
+        **base,
+        "route": "feedback",
+        "answer": format_message_for_channel(feedback_ack(rating, language), channel),
+    }
 
 
 async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, Any]:
@@ -449,6 +633,17 @@ async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, A
         return {**base, "route": "weather", "answer": answer}
 
     text = str(event.get("text") or "")
+
+    # A rating of the previous answer, or the number of one of the questions we offered
+    # under it. Both are handled before retrieval: they are not questions about crops.
+    if kind == "text" and text:
+        rating = is_thumbs_signal(text)
+        if rating is not None:
+            return await _record_chat_rating(event, channel, rating, text)
+        picked = pick_suggestion(store.get_last_suggestions(event["session_id"]), text)
+        if picked:
+            text = picked
+
     image_base64: str | None = None
     image_mime = str(event.get("mime_type") or "image/jpeg")
 
@@ -460,14 +655,21 @@ async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, A
     elif kind == "audio":
         media, audio_mime = await _resolve_channel_media(event)
         text = await transcribe_audio(media or b"", audio_mime, client=genai_client)
+        if text:
+            # A voice question is answered with a voice note, not with text.
+            event["_voice_in"] = True
         if not text:
+            # A voice note carries no text, so the language comes from the conversation.
+            spoken_language = detect_language(
+                " ".join(store.recent_user_questions(event["session_id"], limit=1))
+            )
             return {
                 **base,
                 "route": "audio",
-                "answer": format_message_for_channel(VOICE_NOTE_UNREADABLE, channel),
+                "answer": format_message_for_channel(VOICE_NOTE_UNREADABLE[spoken_language], channel),
             }
 
-    return await run_advisor_turn(
+    turn = await run_advisor_turn(
         session_id=event["session_id"],
         user_message=text,
         channel=channel,
@@ -475,6 +677,84 @@ async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, A
         image_base64=image_base64,
         image_mime=image_mime,
     )
+    return await _maybe_voice(event, channel, _decorate_channel_turn(event, channel, turn))
+
+
+def _decorate_channel_turn(event: dict[str, Any], channel: str, turn: dict[str, Any]) -> dict[str, Any]:
+    """Add the parts of a chat reply a website bubble renders as buttons.
+
+    A chat has no buttons for suggestions, so the follow-ups go out as a numbered list,
+    and the same numbers are accepted back as the question. Both the synchronous webhook
+    path and the fast-ack background path go through here, so a reply looks the same
+    whichever way Meta was answered.
+    """
+    questions = turn.get("suggestions") or []
+    if questions:
+        turn = {**turn, "answer": f"{turn['answer']}{render_suggestions_block(questions, turn.get('language'))}"}
+    # The rating hint goes out once, under the first real answer of a conversation, so a
+    # farmer knows a rating is welcome without the hint repeating on every reply.
+    if turn.get("route") == "rag" and store.count_answers(event["session_id"]) <= 1:
+        turn = {**turn, "answer": f"{turn['answer']}\n\n{rating_hint(turn.get('language'))}"}
+    return turn
+
+
+async def _maybe_voice(event: dict[str, Any], channel: str, turn: dict[str, Any]) -> dict[str, Any]:
+    """Turn a voice question's answer into a voice note, or leave the text alone.
+
+    Every failure here is silent by design: no key, no quota, no ffmpeg, a rejected model.
+    The farmer gets the text answer and is never told the voice attempt failed.
+    """
+    if not event.get("_voice_in"):
+        return turn
+    if not tts.enabled():
+        return turn
+    try:
+        audio = await tts.synthesize(
+            turn.get("spoken_text") or turn.get("answer") or "",
+            language=turn.get("language") or "ar",
+            client=genai_client,
+        )
+    except Exception:
+        logger.exception("Voice answer failed; sending text")
+        return turn
+    if not audio:
+        return turn
+    return {**turn, "voice_audio": audio, "voice_mime": "audio/ogg"}
+
+
+async def _deliver(event: dict[str, Any], channel: str, turn: dict[str, Any], dispatch: Any) -> dict[str, Any]:
+    """Send one answer: as a voice note plus a short line when there is audio, else as text.
+
+    Returns what the channel reported, so a synchronous call can say whether the reply went
+    out or was only built (no Meta credentials means sandbox_preview).
+    """
+    audio = turn.get("voice_audio")
+    if audio:
+        if channel == "whatsapp":
+            sent = await dispatch_whatsapp_audio(event["external_user_id"], audio, turn.get("voice_mime") or "audio/ogg")
+        else:
+            sent = await dispatch_messenger_audio(event["external_user_id"], audio, turn.get("voice_mime") or "audio/ogg")
+        footer = turn.get("voice_footer") or ""
+        if footer:
+            await dispatch(event["external_user_id"], footer, None)
+        return sent or {}
+    sent = await dispatch(event["external_user_id"], turn["answer"], turn.get("quick_replies"))
+    return sent or {}
+
+
+async def _answer_and_deliver(event: dict[str, Any], channel: str, dispatch: Any) -> None:
+    """Answer one inbound event and send the reply, after Meta has already been acknowledged."""
+    language = detect_language(event.get("text"))
+    limit_key = key_for(channel, event.get("external_user_id") or "")
+    if not limiter.allow(limit_key):
+        # Over the limit: answer with the notice instead of spending a model call on it.
+        await dispatch(event["external_user_id"], RATE_LIMITED[language], None)
+        return
+    try:
+        turn = await _run_channel_event(event, channel=channel)
+        await _deliver(event, channel, turn, dispatch)
+    except Exception:  # one bad event must not drop the rest of the batch
+        logger.exception("Channel event failed on %s: %s", channel, event.get("message_id"))
 
 
 @app.get("/webhooks/whatsapp")
@@ -487,18 +767,27 @@ async def whatsapp_verify(
 
 
 @app.post("/webhooks/whatsapp")
-async def whatsapp_inbound(request: Request, x_hub_signature_256: str | None = Header(default=None)) -> dict[str, Any]:
+async def whatsapp_inbound(
+    request: Request,
+    background: BackgroundTasks,
+    x_hub_signature_256: str | None = Header(default=None),
+) -> dict[str, Any]:
     raw_body = await request.body()
     verify_meta_signature(raw_body, x_hub_signature_256, settings.meta_app_secret)
     payload = parse_payload(raw_body)
+    events = [
+        event
+        for event in parse_whatsapp_inbound(payload)
+        if not is_duplicate(f"wa:{event.get('message_id', '')}")
+    ]
+    if FAST_ACK:
+        for event in events:
+            background.add_task(_answer_and_deliver, event, "whatsapp", dispatch_whatsapp_reply)
+        return {"status": "accepted", "events_queued": len(events)}
     results = []
-    for event in parse_whatsapp_inbound(payload):
-        if is_duplicate(f"wa:{event.get('message_id', '')}"):
-            continue
+    for event in events:
         turn = await _run_channel_event(event, channel="whatsapp")
-        delivery = await dispatch_whatsapp_reply(
-            event["external_user_id"], turn["answer"], turn.get("quick_replies")
-        )
+        delivery = await _deliver(event, "whatsapp", turn, dispatch_whatsapp_reply)
         results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
@@ -513,18 +802,27 @@ async def messenger_verify(
 
 
 @app.post("/webhooks/messenger")
-async def messenger_inbound(request: Request, x_hub_signature_256: str | None = Header(default=None)) -> dict[str, Any]:
+async def messenger_inbound(
+    request: Request,
+    background: BackgroundTasks,
+    x_hub_signature_256: str | None = Header(default=None),
+) -> dict[str, Any]:
     raw_body = await request.body()
     verify_meta_signature(raw_body, x_hub_signature_256, settings.meta_app_secret)
     payload = parse_payload(raw_body)
+    events = [
+        event
+        for event in parse_messenger_inbound(payload)
+        if not is_duplicate(f"fb:{event.get('message_id', '')}")
+    ]
+    if FAST_ACK:
+        for event in events:
+            background.add_task(_answer_and_deliver, event, "messenger", dispatch_messenger_reply)
+        return {"status": "accepted", "events_queued": len(events)}
     results = []
-    for event in parse_messenger_inbound(payload):
-        if is_duplicate(f"fb:{event.get('message_id', '')}"):
-            continue
+    for event in events:
         turn = await _run_channel_event(event, channel="messenger")
-        delivery = await dispatch_messenger_reply(
-            event["external_user_id"], turn["answer"], turn.get("quick_replies")
-        )
+        delivery = await _deliver(event, "messenger", turn, dispatch_messenger_reply)
         results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
@@ -546,6 +844,51 @@ async def submit_feedback(req: FeedbackRequest) -> dict[str, Any]:
         rating=req.rating,
         category=req.category,
         comment=req.comment,
+        channel=req.channel,
+        language=req.language,
+    )
+
+
+# The dashboard token is read from the environment on every request, so the page can be
+# switched on or rotated without touching code. Unset means the page does not exist.
+def _dashboard_token() -> str:
+    return os.environ.get("ADMIN_DASHBOARD_TOKEN", "").strip()
+
+
+@app.get("/admin/dashboard")
+async def admin_dashboard(
+    token: str | None = Query(default=None),
+    lang: str = Query(default="ar"),
+    format: str = Query(default="html"),
+    x_admin_token: str | None = Header(default=None),
+) -> Response:
+    """What farmers ask, what the files could not answer, what was marked down."""
+    import hmac as _hmac
+
+    expected = _dashboard_token()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="ADMIN_DASHBOARD_TOKEN is not configured; the dashboard is disabled.",
+        )
+    supplied = token or x_admin_token or ""
+    if not supplied or not _hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=403, detail="A valid token is required for the dashboard.")
+
+    answers = store.answer_log_rows()
+    feedback = store.feedback_rows()
+    handoffs = store.handoff_rows()
+    if format.lower() == "csv":
+        return Response(
+            content=render_csv(answers, feedback),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="ebda-answers.csv"'},
+        )
+    snapshot = aggregate(answers, feedback, handoffs)
+    return Response(
+        content=render_dashboard(snapshot, language=lang, storage_path=store.db_path),
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
     )
 
 
