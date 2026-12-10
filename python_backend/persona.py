@@ -1,6 +1,7 @@
 """Expert Agricultural & Business Analytics Advisor Persona (Arabic, Direct, Grounded, 100% Organic)."""
 import re
 from typing import Any
+from .i18n import ANSWER_INSTRUCTION, LANGUAGE_NAME, add_demo_label
 
 ADVISOR_SYSTEM_INSTRUCTION = """أنت مستشار خبير في الزراعة الحيوية والعضوية وتحليلات الأعمال الزراعية تابع لـ **الجمعية المصرية للزراعة الحيوية (EBDA)** (تأسست عام 1990 ومسجلة بوزارة التضامن الاجتماعي المصرية، وتدير علامة **ديميتر DEMETER** ومعيار شهادة **اقتصاد المحبة Economy of Love - EoL** بالتعاون مع المشروع الألماني-المصري **SI/EoL** الممول من **BMZ** وتنفيذ **bbw gGmbH** و**sequa gGmbH**).
 
@@ -65,7 +66,7 @@ def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
         return piece[:last_space].rstrip("،,:.-؟?") + "…"
     return src[:budget].strip() + "…"
 
-def format_message_for_channel(
+def _format_core(
     raw_text: str,
     channel: str = "widget",
     has_interactive_choices: bool = False,
@@ -113,11 +114,27 @@ def format_message_for_channel(
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
 
 
+def format_message_for_channel(
+    raw_text: str,
+    channel: str = "widget",
+    has_interactive_choices: bool = False,
+    language: str | None = None,
+) -> str:
+    """Channel formatting, then the demo label every channel has to carry.
+
+    The label's language comes from the text itself when the caller does not say, so a
+    German answer gets the German label without every call site having to pass it.
+    """
+    formatted = _format_core(raw_text, channel=channel, has_interactive_choices=has_interactive_choices)
+    return add_demo_label(formatted, language=language)
+
+
 def build_rag_augmented_prompt(
     user_query: str,
     retrieved_chunks: list[dict[str, Any]],
     farm_context: dict[str, Any],
     channel: str = "widget",
+    language: str = "ar",
 ) -> str:
     context_lines = []
     for key, label in [
@@ -168,16 +185,17 @@ def build_rag_augmented_prompt(
     else:
         channel_rule = "صِغ الرد للموقع الرسمي للشركة/الجمعية: إجابة منظمة وواضحة بعناوين فرعية (**عنوان:**) ونقاط عملية بمعدلات الفدان."
 
+    final_instruction = ANSWER_INSTRUCTION.get(language, ANSWER_INSTRUCTION["ar"])
+
     return (
         f"[القناة]: {channel.upper()}\n"
-        f"[قاعدة تنسيق القناة]: {channel_rule}\n\n"
+        f"[قاعدة تنسيق القناة]: {channel_rule}\n"
+        f"[لغة الإجابة المطلوبة]: {LANGUAGE_NAME.get(language, 'العربية')}\n\n"
         f"[معطيات المزرعة]:\n{farm_block}\n\n"
         f"[السجلات المسترجعة من ملفات الجمعية]:\n{rag_block}\n\n"
         f"[قاعدة الإسناد]:\n{grounding_rule}\n\n"
         f"[سؤال المستخدم]:\n{user_query.strip()}\n\n"
-        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
-        "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
-        "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
+        + final_instruction
     )
 
 CHOICE_SHORT_MAP_20: dict[str, str] = {
@@ -267,37 +285,12 @@ CHOICE_SHORT_MAP_24: dict[str, str] = {
 
 
 def get_choice_icon(label: str) -> str:
-    clean = (label or "").strip().lower()
-    if not clean:
-        return "🌱"
-    if clean[0] in ("🇪", "🇬", "🇩", "🌐", "📷"):
-        return clean[0]
-    if "رئيسية" in clean or "main menu" in clean or "hauptmenü" in clean:
-        return "🏠"
-    if "رجوع" in clean or "back" in clean or "zurück" in clean:
-        return "↩️"
-    if "تعديل" in clean:
-        return "✏️"
-    if "تأكيد" in clean or clean.startswith("نعم"):
-        return "✅"
-    if "تسجيل" in clean or "register" in clean or "registrierung" in clean:
-        return "📝"
-    if "موضوعات" in clean or "topics" in clean or "themen" in clean:
-        return "📚"
-    if "أسئلة" in clean or "faq" in clean or "fragen" in clean:
-        return "❓"
-    if "مشكلة" in clean or "إصابة" in clean or "problem" in clean:
-        return "🔍"
-    if "ترشيح" in clean or "recommend" in clean or "empfehlen" in clean:
-        return "🧭"
-    if "دليل" in clean or "guide" in clean or "leitfaden" in clean:
-        return "📖"
-    if "صورة" in clean or "photo" in clean or "foto" in clean:
-        return "📷"
-    if "أخرى" in clean or "other" in clean or "andere" in clean:
-        return "💬"
-    return "🌱"
+    """No icon. The demo renders as plain text, including on pages with no emoji font.
 
+    The function stays so callers keep their import, and returns an empty string, which
+    ensure_unique_short_titles reads as "no prefix".
+    """
+    return ""
 
 
 def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
@@ -331,8 +324,8 @@ def ensure_unique_short_titles(labels: list[str], max_len: int, with_icon: bool 
     used: set[str] = set()
     out: list[str] = []
     for idx, label in enumerate(labels):
-        if with_icon:
-            icon = get_choice_icon(label)
+        icon = get_choice_icon(label) if with_icon else ""
+        if icon:
             short = f"{icon} {shorten_choice_title(label, max(4, max_len - 2))}"
         else:
             short = shorten_choice_title(label, max_len)

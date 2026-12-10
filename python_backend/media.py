@@ -21,10 +21,19 @@ logger = logging.getLogger("agripulse")
 
 GRAPH_MEDIA_URL = "https://graph.facebook.com/v21.0/{media_id}"
 
+# The advisor answers in three languages, so the transcription must not assume Arabic:
+# it writes down what was said, in the language it was said in, and the turn's language
+# detection then runs on the transcript exactly as it would on a typed question.
 TRANSCRIBE_PROMPT = (
-    "فرّغ هذه الرسالة الصوتية باللغة العربية أو اللهجة المصرية بدقة كما نطقها المزارع، "
-    "واكتب النص فقط."
+    "فرّغ هذه الرسالة الصوتية بدقة كما نطقها المتحدث، بنفس لغته (عربي أو لهجة مصرية أو "
+    "إنجليزي أو ألماني)، واكتب النص فقط بدون أي تعليق أو ترجمة. "
+    "Transcribe the audio exactly as spoken, in the speaker's own language, and write only "
+    "the transcript."
 )
+
+# Gemini takes audio inline up to 20 MB of total request; a voice note is far smaller, so
+# anything larger than this is not a voice note and is not sent.
+MAX_AUDIO_BYTES = 15 * 1024 * 1024
 
 
 async def download_whatsapp_media(media_id: str) -> tuple[bytes | None, str]:
@@ -79,7 +88,7 @@ def _build_client():
 
 async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", client=None) -> str:
     """Transcribe a voice note to text. Empty string when there is no key or no audio."""
-    if not audio_bytes:
+    if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
         return ""
     client = client or _build_client()
     if client is None:

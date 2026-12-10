@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import i18n
+
 NO_EVIDENCE_NOTICE = (
     "مفيش في ملفات الجمعية سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من ملفات الجمعية."
 )
@@ -48,28 +50,33 @@ def citation_lines(hits: list[dict[str, Any]], limit: int = MAX_CITED_SOURCES) -
     return lines
 
 
-def build_sources_block(hits: list[dict[str, Any]]) -> str:
+def build_sources_block(hits: list[dict[str, Any]], language: str = "ar") -> str:
     lines = citation_lines(hits)
     if not lines:
         return ""
     numbered = "\n".join(f"{index}. {line}" for index, line in enumerate(lines, start=1))
-    return f"\n\n📄 {SOURCES_HEADER}\n{numbered}"
+    header = i18n.SOURCES_HEADER.get(language, i18n.SOURCES_HEADER["ar"])
+    return f"\n\n{header}\n{numbered}"
 
 
 def finalize_answer(
     raw_answer: str,
     hits: list[dict[str, Any]],
     channel: str = "widget",
+    language: str = "ar",
 ) -> dict[str, Any]:
     """Attach citations, or label the answer as general when nothing was retrieved."""
     answer = (raw_answer or "").strip()
+    lang = language if language in i18n.SUPPORTED else i18n.detect_language(raw_answer)
+    notice = i18n.NO_EVIDENCE_NOTICE[lang]
+    general = i18n.GENERAL_ADVICE_LABEL[lang]
     has_evidence = bool(hits)
 
     if not has_evidence:
         if not answer:
-            answer = NO_EVIDENCE_NOTICE
+            answer = notice
         elif NO_EVIDENCE_MARKER not in answer:
-            answer = f"{NO_EVIDENCE_NOTICE}\n\n{GENERAL_ADVICE_LABEL}:\n{answer}"
+            answer = f"{notice}\n\n{general}:\n{answer}"
         return {
             "answer": answer,
             "has_evidence": False,
@@ -77,7 +84,7 @@ def finalize_answer(
             "sources_block": "",
         }
 
-    sources_block = build_sources_block(hits)
+    sources_block = build_sources_block(hits, language=lang)
     if sources_block:
         answer = f"{answer}{sources_block}"
     return {

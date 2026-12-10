@@ -56,13 +56,13 @@ OTHER_PLANT_OPTION_LABEL = "أخرى (نبات غير موجود)"
 OTHER_CROP_TOPIC_LABEL = "أخرى (سؤال آخر عن المحصول)"
 
 LANGUAGE_OPTIONS = [
-    "🇪🇬 العربية (Arabic)",
-    "🇬🇧 English",
-    "🇩🇪 Deutsch (German)",
+    "العربية (Arabic)",
+    "English",
+    "Deutsch (German)",
 ]
 
 LANGUAGE_SELECTION_PROMPT = (
-    "🌿 **الجمعية المصرية للزراعة الحيوية (EBDA)** & **Economy of Love**\n"
+    "**الجمعية المصرية للزراعة الحيوية (EBDA)** & **Economy of Love**\n"
     "German-Egyptian Project (BMZ · bbw gGmbH · sequa gGmbH)\n\n"
     "من فضلك اختر لغة المحادثة:\n"
     "Please select your preferred language:\n"
@@ -78,7 +78,7 @@ MAIN_MENU_SUGGESTIONS_AR = [
     "ترشيح أنسب محصول لأرضي",
     "دليل زراعة محصول كامل",
     OTHER_GENERAL_OPTION_LABEL,
-    "🌐 تغيير اللغة (Language)",
+    "تغيير اللغة (Language)",
 ]
 
 MAIN_MENU_SUGGESTIONS_EN = [
@@ -90,7 +90,7 @@ MAIN_MENU_SUGGESTIONS_EN = [
     "Recommend Best Crop for My Land",
     "Complete Organic Crop Guide",
     "Ask Any Question (Other)",
-    "🌐 Change Language / تغيير اللغة",
+    "Change Language / تغيير اللغة",
 ]
 
 MAIN_MENU_SUGGESTIONS_DE = [
@@ -102,7 +102,7 @@ MAIN_MENU_SUGGESTIONS_DE = [
     "Geeignete Kulturpflanze empfehlen",
     "Vollständiger Bio-Anbauleitfaden",
     "Offene Frage stellen (Andere)",
-    "🌐 Sprache ändern / Change Language",
+    "Sprache ändern / Change Language",
 ]
 
 
@@ -247,11 +247,11 @@ def is_pure_greeting(norm: str) -> bool:
 
 def detect_selected_language(raw: str) -> str | None:
     l = raw.lower().strip()
-    if "عربية" in l or "عربي" in l or "arabic" in l or l == "1" or "🇪🇬" in l:
+    if "عربية" in l or "عربي" in l or "arabic" in l or l == "1":
         return "ar"
-    if "english" in l or "انجليزي" in l or "إنجليزي" in l or l == "en" or l == "2" or "🇬🇧" in l:
+    if "english" in l or "انجليزي" in l or "إنجليزي" in l or l == "en" or l == "2":
         return "en"
-    if "deutsch" in l or "german" in l or "الماني" in l or "ألماني" in l or l == "de" or l == "3" or "🇩🇪" in l:
+    if "deutsch" in l or "german" in l or "الماني" in l or "ألماني" in l or l == "de" or l == "3":
         return "de"
     return None
 
@@ -405,9 +405,9 @@ def evaluate_flow_turn(
     lang_choice = detect_selected_language(raw)
     if lang_choice and (flow.get("mode") == "select_language" or (not flow.get("language") and not has_prior_messages)):
         welcomes = {
-            "en": "Welcome to the **Egyptian BioDynamic Association (EBDA)** & **Economy of Love (EoL)**! 🌿\n\nPlease choose a service below or send a plant photo / question:",
-            "de": "Herzlich willkommen bei der **Egyptian BioDynamic Association (EBDA)** & **Economy of Love (EoL)**! 🌿\n\nBitte wählen Sie einen Dienst aus oder senden Sie ein Pflanzenfoto:",
-            "ar": "أهلاً وسهلاً بحضرتك في **الجمعية المصرية للزراعة الحيوية (EBDA)** ومبادرة **اقتصاد المحبة (Economy of Love)**! 🌿\n\nندعم المزارعين في الزراعة العضوية والحيوية وشهادات الكربون وديميتر.\nاختر الخدمة المطلوبة من القائمة بالأسفل، أو أرسل سؤالك أو صورة النبات مباشرة:",
+            "en": "Welcome to the **Egyptian BioDynamic Association (EBDA)** & **Economy of Love (EoL)**! \n\nPlease choose a service below or send a plant photo / question:",
+            "de": "Herzlich willkommen bei der **Egyptian BioDynamic Association (EBDA)** & **Economy of Love (EoL)**! \n\nBitte wählen Sie einen Dienst aus oder senden Sie ein Pflanzenfoto:",
+            "ar": "أهلاً وسهلاً بحضرتك في **الجمعية المصرية للزراعة الحيوية (EBDA)** ومبادرة **اقتصاد المحبة (Economy of Love)**! \n\nندعم المزارعين في الزراعة العضوية والحيوية وشهادات الكربون وديميتر.\nاختر الخدمة المطلوبة من القائمة بالأسفل، أو أرسل سؤالك أو صورة النبات مباشرة:",
         }
         return instant(welcomes[lang_choice], get_language_menu_suggestions(lang_choice), {"mode": "idle", "language": lang_choice})
 

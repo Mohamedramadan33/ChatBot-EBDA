@@ -219,6 +219,84 @@ async def dispatch_whatsapp_reply(
         return {"dispatched": resp.is_success, "status_code": resp.status_code, "graph_payload": outbound_body}
 
 
+async def dispatch_whatsapp_audio(recipient_phone: str, audio: bytes, mime_type: str = "audio/ogg") -> dict[str, Any]:
+    """Send a voice note: upload the OGG/Opus file, then send it as an audio message.
+
+    WhatsApp does not accept a link or raw bytes inline for audio, and its voice notes have
+    to be OGG with the Opus codec in mono, so the file is uploaded to Meta first and the
+    message references the media id that comes back.
+    """
+    if not audio:
+        return {"dispatched": False, "mode": "no_audio"}
+    if not settings.whatsapp_access_token or not settings.whatsapp_phone_number_id:
+        return {"dispatched": False, "mode": "sandbox_preview", "bytes": len(audio)}
+
+    headers = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
+    upload_url = f"https://graph.facebook.com/v21.0/{settings.whatsapp_phone_number_id}/media"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            upload = await client.post(
+                upload_url,
+                headers=headers,
+                data={"messaging_product": "whatsapp", "type": mime_type},
+                files={"file": ("answer.ogg", audio, mime_type)},
+            )
+            if not upload.is_success:
+                return {"dispatched": False, "stage": "upload", "status_code": upload.status_code, "body": upload.text[:300]}
+            media_id = upload.json().get("id")
+            if not media_id:
+                return {"dispatched": False, "stage": "upload", "body": upload.text[:300]}
+            payload = {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": recipient_phone,
+                "type": "audio",
+                "audio": {"id": media_id},
+            }
+            sent = await client.post(
+                f"https://graph.facebook.com/v21.0/{settings.whatsapp_phone_number_id}/messages",
+                json=payload,
+                headers=headers,
+            )
+            return {"dispatched": sent.is_success, "status_code": sent.status_code, "media_id": media_id}
+    except Exception as exc:  # a failed voice note must never lose the text answer
+        return {"dispatched": False, "error": str(exc)[:200]}
+
+
+async def dispatch_messenger_audio(recipient_id: str, audio: bytes, mime_type: str = "audio/ogg") -> dict[str, Any]:
+    """Send a voice note on Messenger: upload the file, then send the attachment id."""
+    if not audio:
+        return {"dispatched": False, "mode": "no_audio"}
+    if not settings.messenger_page_access_token:
+        return {"dispatched": False, "mode": "sandbox_preview", "bytes": len(audio)}
+
+    headers = {"Authorization": f"Bearer {settings.messenger_page_access_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            upload = await client.post(
+                "https://graph.facebook.com/v21.0/me/message_attachments",
+                headers=headers,
+                data={"type": "audio"},
+                files={"filedata": ("answer.ogg", audio, mime_type)},
+            )
+            if not upload.is_success:
+                return {"dispatched": False, "stage": "upload", "status_code": upload.status_code, "body": upload.text[:300]}
+            attachment_id = upload.json().get("attachment_id")
+            if not attachment_id:
+                return {"dispatched": False, "stage": "upload", "body": upload.text[:300]}
+            payload = {
+                "recipient": {"id": recipient_id},
+                "messaging_type": "RESPONSE",
+                "message": {"attachment": {"type": "audio", "payload": {"attachment_id": attachment_id}}},
+            }
+            sent = await client.post(
+                "https://graph.facebook.com/v21.0/me/messages", json=payload, headers=headers
+            )
+            return {"dispatched": sent.is_success, "status_code": sent.status_code, "attachment_id": attachment_id}
+    except Exception as exc:
+        return {"dispatched": False, "error": str(exc)[:200]}
+
+
 def parse_messenger_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract one event per inbound Messenger message.
 
