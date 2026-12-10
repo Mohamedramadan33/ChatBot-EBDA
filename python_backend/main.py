@@ -19,7 +19,13 @@ from pydantic import BaseModel, Field
 
 from .admin_dashboard import aggregate, render_csv, render_dashboard
 from . import demo_data, organic_guard
-from .answers import engineer_closing, finalize_answer, should_close, with_engineer_closing
+from .answers import (
+    engineer_closing,
+    engineer_phone,
+    finalize_answer,
+    should_close,
+    with_engineer_closing,
+)
 from .i18n import DEMO_LABEL, EMPTY_MESSAGE, RATE_LIMITED, detect_language, label_enabled
 from .rate_limit import key_for, limiter
 from .widget_embed import WIDGET_JS, render_embed_page
@@ -121,6 +127,12 @@ async def lifespan(_app: FastAPI):
     # and the demo numbers stop the moment his files land.
     seeded = demo_data.seed(settings.data_dir)
     logger.info("Demo records: %s", seeded)
+    if demo_data.real_files(settings.data_dir) and label_enabled():
+        logger.warning(
+            "Real records are in %s but DEMO_LABEL_ENABLED is still on, so every answer will "
+            "say it comes from demo data. Set DEMO_LABEL_ENABLED=0 when the real files are live.",
+            settings.data_dir,
+        )
     stats = rag_pipeline.ingest_directory()
     logger.info(
         "Indexed %s chunks from %s files (vectors=%s)",
@@ -640,6 +652,12 @@ async def health_check() -> dict[str, Any]:
         "retrieval": rag_pipeline.status(),
         "webhooks_ready": all(settings.webhook_readiness().values()),
         "missing_webhook_secrets": settings.missing_webhook_secrets(),
+        # The demo label is a separate switch from loading the real corpus: a deployment
+        # with his files in place still shows the label until DEMO_LABEL_ENABLED=0.
+        "demo_label_enabled": label_enabled(),
+        "real_records_present": bool(demo_data.real_files(settings.data_dir)),
+        "engineer_phone_configured": bool(engineer_phone()),
+        "voices": {language: voice for language, voice in tts.VOICE.items()},
     }
 
 
