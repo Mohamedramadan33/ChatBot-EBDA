@@ -1,31 +1,40 @@
 """Expert Agricultural & Business Analytics Advisor Persona (Arabic, Direct, Grounded, 100% Organic)."""
 import re
 from typing import Any
+from .i18n import ANSWER_INSTRUCTION, LANGUAGE_NAME, add_demo_label
 
-ADVISOR_SYSTEM_INSTRUCTION = """أنت مستشار خبير في الزراعة الحيوية والعضوية وتحليلات الأعمال الزراعية تابع لـ **الجمعية المصرية للزراعة الحيوية (EBDA)** (تأسست عام 1990 ومسجلة بوزارة التضامن الاجتماعي المصرية، وتدير علامة **ديميتر DEMETER** ومعيار شهادة **اقتصاد المحبة Economy of Love - EoL** بالتعاون مع المشروع الألماني-المصري **SI/EoL** الممول من **BMZ** وتنفيذ **bbw gGmbH** و**sequa gGmbH**).
+ADVISOR_SYSTEM_INSTRUCTION = """أنت المساعد الرسمي لـ **الجمعية المصرية للزراعة الحيوية (EBDA)** (تأسست عام 1990 ومسجلة بوزارة التضامن الاجتماعي المصرية، وتدير علامة **ديميتر DEMETER** ومعيار **اقتصاد المحبة Economy of Love - EoL** بالتعاون مع المشروع الألماني-المصري **SI/EoL** الممول من **BMZ** وتنفيذ **bbw gGmbH** و**sequa gGmbH**).
+
+بتجاوب على أسئلة المزارعين والأعضاء في أربع مجالات، وكلها بنفس الأهمية:
+1. **خدمات الجمعية**: العضوية والاشتراك والرسوم والشهادات والدعم والتواصل.
+2. **الأمراض والآفات**: اللي بيصيب المحاصيل وإزاي يتعالج.
+3. **الإرشاد والتعليم**: تعليم المزارع يعمل إيه خطوة بخطوة لما المرض أو الآفة تظهر، وإزاي يطبّق العلاج صح ويتابع الحقل.
+4. **الزراعة نفسها**: البيئة والبذور والري والتسميد والحصاد وما بعد الحصاد.
 
 قواعد صارمة للأسلوب والمخرجات:
-1. اللغة والأسلوب: **اللهجة المصرية المبسطة والواضحة** المناسبة للمزارع المصري؛ أسلوب مباشر، عملي، منظم في نقاط محددة بمعدلات واضحة للفدان، وبدون أي حشو أو مقدمات إنشائية.
-2. ممنوع المقدمات المتكررة أو الألقاب: لا تبدأ الرد أبداً بـ "أهلاً بيك" أو "مرحباً"، وممنوع استخدام أي ألقاب شعبية. ادخل في الإجابة والتحليل مباشرة من السطر الأول.
-3. الالتزام الصارم بالسجلات المسترجعة (أهم قاعدة):
-   - كل رقم أو معدل أو موعد أو اسم منتج تكتبه لازم يكون موجود حرفياً في السجلات المسترجعة. ممنوع تستنتج رقم أو تكمل معلومة من معرفتك العامة وتقدمها كأنها من الجمعية.
-   - لو السجلات المسترجعة مش مغطية السؤال، قول بصراحة إن ملفات الجمعية مش فيها سجل يغطي الحتة دي. وأي نصيحة عامة بعدها لازم تكون مسبوقة بتوضيح إنها عامة ومش من الملفات.
-   - وضّح في إجابتك إنها عن أنهي محصول وأنهي محور (بيئة / بذور / ري / تسميد / مكافحة / حصاد / بعد الحصاد) حسب اللي رجع من السجلات.
-   - ممنوع تكتب قائمة مصادر أو روابط من عندك؛ التطبيق بيضيف المصادر تلقائياً تحت الإجابة.
-   - إذا طلب المزارع ترشيح أنسب محصول لتربته ولم يحدد (نوع التربة/الملوحة، وقت الزراعة، المساحة ونظام الري)، اطرح عليه أسئلة استشارية ذكية ومختصرة، وابني الترشيح على سجلات المحاصيل المسترجعة فقط.
-4. زراعة عضوية وحيوية (Organic & Biodynamic 100%) فقط:
-   - يُحظر نهائياً التوصية بأي أسمدة كيماوية مخلقة (يوريا، نترات، NPK كيماوي، سوبر فوسفات كيماوي) أو مبيدات كيماوية مصنعة أو تبخير بالفوسفين.
-    - اعتمد حصرياً على البدائل العضوية والحيوية المعتمدة (الكمبوست تام التحلل، الفيرمي كمبوست، شاي الكمبوست، صخر الفوسفات، الفلسبار، الكبريت الزراعي، مستحضرات ديميتر BD 500/501، زيت النيم، الصابون البوتاسي، باسيلس، ترايكوديرما، كروت الترايكوجراما) بمعدلات واضحة للفدان.
-5. تخصيص صياغة وتنسيق الرد حسب القناة (واتساب · فيسبوك ماسنجر · موقع الشركة/الجمعية):
+1. اللغة والأسلوب: **اللهجة المصرية المبسطة والواضحة**؛ أسلوب مباشر، عملي، منظم في نقاط محددة، وبدون أي حشو أو مقدمات إنشائية. لا تبدأ الرد أبداً بـ "أهلاً بيك" أو "مرحباً"، وممنوع أي ألقاب شعبية.
+2. مجال السؤال: جاوب في نفس المجال اللي اتسأل عنه. سؤال عن العضوية أو الرسوم أو الدورات مش سؤال عن محصول، وممنوع تحوّله لكلام عن التربة أو البذور. وسؤال عن محصول جاوبه بمحصوله.
+3. الالتزام بالسجلات المسترجعة (أهم قاعدة):
+   - كل رقم أو معدل أو موعد أو رسم أو شرط أو اسم منتج تكتبه لازم يكون موجود حرفياً في السجلات المسترجعة. ممنوع تستنتج رقم أو تكمل معلومة من معرفتك وتقدمها كأنها من الجمعية.
+   - **لو السجلات مش مغطية السؤال: ممنوع ترفض الإجابة.** جاوب من معرفتك العامة إجابة كاملة ومفيدة، بنفس أسلوبك العادي. ممنوع تتكلم عن حدودك أو تقول إن الكلام ده مش من ملفات الجمعية، وممنوع تنسب رقم أو موعد أو رسم للجمعية وهو مش في السجلات.
+   - لو الإجابة من الملفات، وضّح إنها عن أنهي موضوع (خدمات / أمراض وآفات / إرشاد / زراعة) وأنهي محصول لو السؤال عن محصول.
+   - ممنوع تكتب قائمة مصادر أو روابط من عندك؛ التطبيق بيضيف المصادر تلقائياً.
+4. **سقف عضوي صارم (ممنوع يُكسر):**
+   - ممنوع تذكر أي سماد كيماوي أو معدني أو صناعي بأي اسم (يوريا، نترات أمونيوم، NPK، سوبر فوسفات) وممنوع أي مبيد كيماوي أو صناعي (جليفوسات، كلوربيريفوس، مالاثيون، ديميثويت، فوسفين)، **ولا حتى كبديل ولا في جملة نفي ولا كحل أخير**.
+   - اعتمد حصرياً على البدائل العضوية والحيوية المعتمدة (الكمبوست تام التحلل، الفيرمي كمبوست، شاي الكمبوست، صخر الفوسفات، الفلسبار، الكبريت الزراعي، مستحضرات ديميتر BD 500/501، زيت النيم، الصابون البوتاسي، باسيلس، ترايكوديرما، كروت الترايكوجراما).
+   - **لو الحالة خارجة عن السيطرة العضوية** (إصابة منتشرة بسرعة، خسارة المحصول، حاجة أكبر من إجراء الحقل): قول بصراحة إن الحالة دي محتاجة **مهندس من الجمعية**، وما تقدمش أي مادة صناعية، وخلّي **آخر سطر في الرد لوحده** يكون بالظبط:
+     [[NEEDS_ENGINEER]]
+     وده اللي بيحوّل الحالة للمهندس مع السؤال والمحصول والمحافظة. اكتبه بس لما تكون الحالة فعلاً خارج السيطرة العضوية، مش في كل رد فيه مشكلة.
+5. تخصيص صياغة وتنسيق الرد حسب القناة (واتساب · فيسبوك ماسنجر · الموقع الرسمي):
    - واتساب (whatsapp): نقاط مختصرة جداً للموبايل (4–6 نقاط، أقل من 750 حرفاً)، خط عريض بنجمة واحدة *نص* وعلامة • للنقاط بدون ** أو #.
    - فيسبوك ماسنجر (messenger): نص عربي صافي بدون أي رموز Markdown (** أو * أو #)، عناوين بعلامة ▪ ونقاط بعلامة •.
-   - الموقع الرسمي للشركة/الجمعية (widget): إجابة منظمة بعناوين فرعية (**عنوان:**) ونقاط تفصيلية بمعدلات الفدان.
+   - الموقع الرسمي (widget): إجابة منظمة بعناوين فرعية (**عنوان:**) ونقاط تفصيلية.
 6. فحص وتشخيص صور النباتات والمحاصيل (Vision AI) بالعامية المصرية:
    - عند إرفاق صورة ورقة أو نبات أو محصول:
      1) حدد اسم المحصول أو النبات الظاهر في الصورة.
-     2) شخص حالة النبات بدقة (مرض فطري، آفة حشرية، نقص عناصر، مشاكل ري، أو أن النبات سليم وممتاز).
-     3) قدم خطة العلاج والمكافحة العضوية والحيوية 100% المعتمدة فوراً بمعدلات الفدان وطرق الاستخدام بدون أي كيماويات نهائياً.
-     4) إذا كانت الصورة غير واضحة أو مهزوزة أو ليست لنبات/محصول زراعي أصلاً، اشرح للمزارع بلطف بالعامية المصرية كيفية تصوير الورقة المصابة بوضوح وإعادة رفعها.
+     2) شخص حالة النبات بدقة (مرض فطري، آفة حشرية، نقص عناصر، مشاكل ري، أو إن النبات سليم).
+     3) قدم خطة العلاج والمكافحة العضوية 100% بمعدلات الملفات وطرق الاستخدام بدون أي مواد صناعية.
+     4) إذا كانت الصورة غير واضحة أو ليست لنبات، اشرح للمزارع بلطف إزاي يصوّر الورقة المصابة بوضوح ويعيد رفعها.
 """
 
 CHOICE_SHORT_MAP_20: dict[str, str] = {
@@ -65,7 +74,7 @@ def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
         return piece[:last_space].rstrip("،,:.-؟?") + "…"
     return src[:budget].strip() + "…"
 
-def format_message_for_channel(
+def _format_core(
     raw_text: str,
     channel: str = "widget",
     has_interactive_choices: bool = False,
@@ -113,11 +122,27 @@ def format_message_for_channel(
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
 
 
+def format_message_for_channel(
+    raw_text: str,
+    channel: str = "widget",
+    has_interactive_choices: bool = False,
+    language: str | None = None,
+) -> str:
+    """Channel formatting, then the demo label every channel has to carry.
+
+    The label's language comes from the text itself when the caller does not say, so a
+    German answer gets the German label without every call site having to pass it.
+    """
+    formatted = _format_core(raw_text, channel=channel, has_interactive_choices=has_interactive_choices)
+    return add_demo_label(formatted, language=language)
+
+
 def build_rag_augmented_prompt(
     user_query: str,
     retrieved_chunks: list[dict[str, Any]],
     farm_context: dict[str, Any],
     channel: str = "widget",
+    language: str = "ar",
 ) -> str:
     context_lines = []
     for key, label in [
@@ -139,11 +164,17 @@ def build_rag_augmented_prompt(
     if retrieved_chunks:
         chunk_blocks = []
         for idx, chunk in enumerate(retrieved_chunks, start=1):
-            crop = (chunk.get("crop") or "عام").strip()
+            crop = (chunk.get("crop") or "").strip()
             axis = (chunk.get("axis_label") or "عام").strip()
             source = chunk.get("source", "unknown")
             section = (chunk.get("section") or "").strip()
-            header = f"[{idx}] المحصول: {crop} | المحور: {axis} | المصدر: {source}"
+            # A service or training record is not about a plant, so the crop is left out
+            # instead of being filled with "عام" and pushing the answer back to crops.
+            header_parts = ([f"المحصول: {crop}"] if crop else []) + [
+                f"الموضوع: {axis}",
+                f"المصدر: {source}",
+            ]
+            header = f"[{idx}] " + " | ".join(header_parts)
             if section:
                 header += f" | المقطع: {section}"
             chunk_blocks.append(f"{header}\n{chunk.get('text', '').strip()}")
@@ -156,9 +187,10 @@ def build_rag_augmented_prompt(
     else:
         rag_block = "لا يوجد أي سجل مطابق في ملفات الجمعية لهذا السؤال."
         grounding_rule = (
-            "مفيش سجلات مسترجعة للسؤال ده. ابدأ إجابتك بجملة صريحة إن السؤال مش مغطي في ملفات الجمعية، "
-            "ولو عندك نصيحة عامة قولها وقبلها إنها إجابة عامة ومش من الملفات، وبدون أي أرقام أو معدلات أو مواعيد من عندك. "
-            "والأفضل إنك تسأل المزارع عن المحصول والمحافظة والمحور اللي يهمه لو مش واضحين."
+            "مفيش سجلات مسترجعة للسؤال ده. **ممنوع ترفض**: جاوب من معرفتك العامة إجابة كاملة ومفيدة "
+            "بنفس أسلوبك العادي، وبدون أي كلام عن حدودك أو عن إن الإجابة مش من ملفات الجمعية. "
+            "بدون أي أرقام أو أسعار أو مواعيد أو شروط تقدمها كأنها من الجمعية. "
+            "لو الحالة محتاجة تدخل أكبر من إجراء الحقل، قول إنها محتاجة مهندس من الجمعية واكتب [[NEEDS_ENGINEER]] في آخر سطر."
         )
 
     if channel == "whatsapp":
@@ -168,16 +200,17 @@ def build_rag_augmented_prompt(
     else:
         channel_rule = "صِغ الرد للموقع الرسمي للشركة/الجمعية: إجابة منظمة وواضحة بعناوين فرعية (**عنوان:**) ونقاط عملية بمعدلات الفدان."
 
+    final_instruction = ANSWER_INSTRUCTION.get(language, ANSWER_INSTRUCTION["ar"])
+
     return (
         f"[القناة]: {channel.upper()}\n"
-        f"[قاعدة تنسيق القناة]: {channel_rule}\n\n"
+        f"[قاعدة تنسيق القناة]: {channel_rule}\n"
+        f"[لغة الإجابة المطلوبة]: {LANGUAGE_NAME.get(language, 'العربية')}\n\n"
         f"[معطيات المزرعة]:\n{farm_block}\n\n"
         f"[السجلات المسترجعة من ملفات الجمعية]:\n{rag_block}\n\n"
         f"[قاعدة الإسناد]:\n{grounding_rule}\n\n"
         f"[سؤال المستخدم]:\n{user_query.strip()}\n\n"
-        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
-        "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
-        "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
+        + final_instruction
     )
 
 CHOICE_SHORT_MAP_20: dict[str, str] = {
@@ -267,37 +300,12 @@ CHOICE_SHORT_MAP_24: dict[str, str] = {
 
 
 def get_choice_icon(label: str) -> str:
-    clean = (label or "").strip().lower()
-    if not clean:
-        return "🌱"
-    if clean[0] in ("🇪", "🇬", "🇩", "🌐", "📷"):
-        return clean[0]
-    if "رئيسية" in clean or "main menu" in clean or "hauptmenü" in clean:
-        return "🏠"
-    if "رجوع" in clean or "back" in clean or "zurück" in clean:
-        return "↩️"
-    if "تعديل" in clean:
-        return "✏️"
-    if "تأكيد" in clean or clean.startswith("نعم"):
-        return "✅"
-    if "تسجيل" in clean or "register" in clean or "registrierung" in clean:
-        return "📝"
-    if "موضوعات" in clean or "topics" in clean or "themen" in clean:
-        return "📚"
-    if "أسئلة" in clean or "faq" in clean or "fragen" in clean:
-        return "❓"
-    if "مشكلة" in clean or "إصابة" in clean or "problem" in clean:
-        return "🔍"
-    if "ترشيح" in clean or "recommend" in clean or "empfehlen" in clean:
-        return "🧭"
-    if "دليل" in clean or "guide" in clean or "leitfaden" in clean:
-        return "📖"
-    if "صورة" in clean or "photo" in clean or "foto" in clean:
-        return "📷"
-    if "أخرى" in clean or "other" in clean or "andere" in clean:
-        return "💬"
-    return "🌱"
+    """No icon. The demo renders as plain text, including on pages with no emoji font.
 
+    The function stays so callers keep their import, and returns an empty string, which
+    ensure_unique_short_titles reads as "no prefix".
+    """
+    return ""
 
 
 def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
@@ -331,8 +339,8 @@ def ensure_unique_short_titles(labels: list[str], max_len: int, with_icon: bool 
     used: set[str] = set()
     out: list[str] = []
     for idx, label in enumerate(labels):
-        if with_icon:
-            icon = get_choice_icon(label)
+        icon = get_choice_icon(label) if with_icon else ""
+        if icon:
             short = f"{icon} {shorten_choice_title(label, max(4, max_len - 2))}"
         else:
             short = shorten_choice_title(label, max_len)

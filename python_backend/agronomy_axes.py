@@ -1,6 +1,8 @@
 """Canonical agronomic axes used for chunking and retrieval.
 
-The association's ToR organises every crop record around seven axes. Chunking one
+The association's files organise every record around an axis: seven agronomic axes for
+a crop record, plus the two association-level axes (services, education) its non-crop
+files use. Domains (see `domains.py`) group the axes into the four subject areas. Chunking one
 crop as a single long record (the previous behaviour) makes every axis collide in
 one embedding, so a question about irrigation retrieves the whole crop record and
 the model has to guess which part answers it. Splitting per axis keeps each
@@ -22,6 +24,30 @@ class Axis:
 # Order matters: the first axis whose match key is contained in the heading/column wins.
 # Longer, more specific keys are listed before the shorter ones they overlap with.
 AXES: tuple[Axis, ...] = (
+    Axis(
+        "services",
+        "خدمات الجمعية",
+        (
+            "شروط العضوية", "العضوية والاشتراك", "رسوم الاشتراك", "تجديد العضوية",
+            "خدمة الأعضاء", "خدمات الجمعية", "الخدمات", "خدمات", "الاشتراك",
+            "الرسوم", "الدعم الفني",
+            "membership", "fees", "fee", "services", "subscription", "member support",
+            "support", "mitgliedschaft", "mitglieder", "beitrag", "beiträge", "leistungen",
+        ),
+    ),
+    Axis(
+        "education",
+        "الإرشاد والتعليم",
+        (
+            "خطوات التعامل", "طريقة التطبيق", "طريقة تطبيق", "طريقة الاستخدام",
+            "تطبيق العلاج", "متابعة الحقل", "تشخيص", "الإرشاد", "إرشادات", "كشف مبكر",
+            "تسجيل النتائج", "دفتر الحقل",
+            "guidance", "how-to", "how to apply", "steps", "scouting", "monitoring",
+            "record keeping", "diagnosis", "diagnose", "application", "anleitung",
+            "beratung", "schritte", "überwachung", "dokumentation", "anwendung",
+            "behandlung",
+        ),
+    ),
     Axis(
         "post_harvest",
         "بعد الحصاد",
@@ -92,11 +118,13 @@ def axis_for_heading(heading: str) -> Axis | None:
     text = (heading or "").strip()
     if not text:
         return None
+    # Latin keys arrive in lower case from the association's English and German files.
+    folded = text.lower()
     best_axis: Axis | None = None
     best_length = 0
     for axis in AXES:
         for key in axis.match_keys:
-            if key and key in text and len(key) > best_length:
+            if key and key in folded and len(key) > best_length:
                 best_axis = axis
                 best_length = len(key)
     return best_axis
