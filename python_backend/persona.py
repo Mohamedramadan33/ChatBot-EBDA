@@ -16,6 +16,7 @@ ADVISOR_SYSTEM_INSTRUCTION = """أنت مستشار خبير في الزراعة
 4. زراعة عضوية وحيوية (Organic & Biodynamic 100%) فقط:
    - يُحظر نهائياً التوصية بأي أسمدة كيماوية مخلقة (يوريا، نترات، NPK كيماوي، سوبر فوسفات كيماوي) أو مبيدات كيماوية مصنعة أو تبخير بالفوسفين.
     - اعتمد حصرياً على البدائل العضوية والحيوية المعتمدة (الكمبوست تام التحلل، الفيرمي كمبوست، شاي الكمبوست، صخر الفوسفات، الفلسبار، الكبريت الزراعي، مستحضرات ديميتر BD 500/501، زيت النيم، الصابون البوتاسي، باسيلس، ترايكوديرما، كروت الترايكوجراما) بمعدلات واضحة للفدان.
+4.b لغة الرد: الإجابة تكون بنفس لغة سؤال المستخدم. سؤال بالعربية ← رد بالعامية المصرية. سؤال بالإنجليزية ← رد بالإنجليزية. سؤال بالألمانية ← رد بالألمانية. وكل القواعد التانية (الالتزام بالسجلات المسترجعة، منع أي كيماويات، منع الحشو والمقدمات) بتنطبق بنفس الشدة في أي لغة.
 5. تخصيص صياغة وتنسيق الرد حسب القناة (واتساب · فيسبوك ماسنجر · موقع الشركة/الجمعية):
    - واتساب (whatsapp): نقاط مختصرة جداً للموبايل (4–6 نقاط، أقل من 750 حرفاً)، خط عريض بنجمة واحدة *نص* وعلامة • للنقاط بدون ** أو #.
    - فيسبوك ماسنجر (messenger): نص عربي صافي بدون أي رموز Markdown (** أو * أو #)، عناوين بعلامة ▪ ونقاط بعلامة •.
@@ -27,6 +28,25 @@ ADVISOR_SYSTEM_INSTRUCTION = """أنت مستشار خبير في الزراعة
      3) قدم خطة العلاج والمكافحة العضوية والحيوية 100% المعتمدة فوراً بمعدلات الفدان وطرق الاستخدام بدون أي كيماويات نهائياً.
      4) إذا كانت الصورة غير واضحة أو مهزوزة أو ليست لنبات/محصول زراعي أصلاً، اشرح للمزارع بلطف بالعامية المصرية كيفية تصوير الورقة المصابة بوضوح وإعادة رفعها.
 """
+
+_ANSWER_LANGUAGE_RULE = {
+    "ar": (
+        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
+        "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
+        "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
+    ),
+    "en": (
+        "Answer in English, in short organised points, built only on the records above "
+        "(if they carry related YouTube links, add one or two at the end). "
+        "No greeting, no chemicals, and no source list of your own."
+    ),
+    "de": (
+        "Antworte auf Deutsch, in kurzen gegliederten Punkten, ausschließlich auf Grundlage der "
+        "obigen Einträge (stehen dort passende YouTube-Links, hänge ein bis zwei am Ende an). "
+        "Keine Begrüßung, keine Chemie und keine eigene Quellenliste."
+    ),
+}
+
 
 CHOICE_SHORT_MAP_20: dict[str, str] = {
     "تسجيل في الجمعية (EBDA)": "تسجيل بالجمعية",
@@ -113,6 +133,27 @@ def format_message_for_channel(
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
 
 
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+_GERMAN_HINTS = {
+    "der", "die", "das", "und", "wie", "was", "für", "ist", "ich", "kann", "mein", "mit",
+    "von", "nicht", "bei", "oder", "eine", "einen", "dem", "den", "zu", "im", "auf",
+    "welche", "wann", "soll", "muss", "brauche", "bekämpfen", "düngen", "bester",
+}
+
+
+def query_language(text: str) -> str:
+    """Which language the farmer asked in. Arabic wins, then German, else English."""
+    if _ARABIC_RE.search(text or ""):
+        return "ar"
+    low = (text or "").lower()
+    if re.search(r"[äöüß]", low):
+        return "de"
+    words = re.findall(r"[a-zäöüß]+", low)
+    if sum(1 for word in words if word in _GERMAN_HINTS) >= 2:
+        return "de"
+    return "en"
+
+
 def build_rag_augmented_prompt(
     user_query: str,
     retrieved_chunks: list[dict[str, Any]],
@@ -175,9 +216,7 @@ def build_rag_augmented_prompt(
         f"[السجلات المسترجعة من ملفات الجمعية]:\n{rag_block}\n\n"
         f"[قاعدة الإسناد]:\n{grounding_rule}\n\n"
         f"[سؤال المستخدم]:\n{user_query.strip()}\n\n"
-        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
-        "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
-        "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
+        + _ANSWER_LANGUAGE_RULE[query_language(user_query)]
     )
 
 CHOICE_SHORT_MAP_20: dict[str, str] = {
