@@ -73,7 +73,7 @@ from .persona import (
     build_rag_augmented_prompt,
     format_message_for_channel,
 )
-from .rag_pipeline import AgronomyRAGPipeline
+from .rag_pipeline import asks_for_video, AgronomyRAGPipeline
 from .registration import RegistrationStore
 from .router import asks_about_joining, mentions_association, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
@@ -764,7 +764,7 @@ async def _run_advisor_turn_arabic(
 
     # A video request always gets its cards: the link comes from the chunk's own metadata, not
     # from the model remembering to write one.
-    if rag_pipeline.asks_for_video(query):
+    if asks_for_video(query):
         video_links = [
             hit for hit in retrieved if hit.get("doc_kind") == "video" and hit.get("video_url")
         ][:2]
