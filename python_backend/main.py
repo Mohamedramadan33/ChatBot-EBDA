@@ -762,6 +762,20 @@ async def _run_advisor_turn_arabic(
     if not raw_answer:
         raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved)
 
+    NO_VIDEO_LINE = {
+        "ar": (
+            "مفيش فيديو عن المحصول دا عندنا، بس أقدر أقولك على الفيديوهات المتاحة عن {topics}.",
+            "مفيش فيديو عن المحصول دا في كتالوج القناة.",
+        ),
+        "en": (
+            "We have no video on this crop, but I can point you to the videos we do have on {topics}.",
+            "There is no video on this crop in the channel's catalogue.",
+        ),
+        "de": (
+            "Zu dieser Kultur haben wir kein Video, aber ich kann dir die Videos zu {topics} nennen.",
+            "Zu dieser Kultur gibt es kein Video im Katalog des Kanals.",
+        ),
+    }
     # A video request always gets its cards: the link comes from the chunk's own metadata, not
     # from the model remembering to write one.
     if asks_for_video(query):
@@ -773,6 +787,16 @@ async def _run_advisor_turn_arabic(
                 f"{hit.get('video_title') or 'فيديو يوتيوب'} {hit['video_url']}" for hit in video_links
             )
             raw_answer = f"{raw_answer}\n\n{cards}"
+        else:
+            # Silence is worse than a plain answer: say the crop is not in the catalogue.
+            with_topics, without_topics = NO_VIDEO_LINE.get(language, NO_VIDEO_LINE["ar"])
+            topics = rag_pipeline.video_topics(3)
+            if topics:
+                joined = "، ".join(topics) if language == "ar" else ", ".join(topics)
+                line = with_topics.format(topics=joined)
+            else:
+                line = without_topics
+            raw_answer = f"{raw_answer}\n\n{line}" if raw_answer else line
 
     # A case the model judges to be beyond organic control: the marker it was told to write
     # is the decision. It never reaches the farmer, and the same handoff path as a request

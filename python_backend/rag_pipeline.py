@@ -456,6 +456,18 @@ class AgronomyRAGPipeline:
             return False
         return True
 
+    def video_topics(self, limit: int = 3) -> list[str]:
+        """The subjects the channel's catalogue actually covers, most stocked first."""
+        counts: dict[str, int] = {}
+        for chunk in self.chunks:
+            if chunk.get("doc_kind") != "video":
+                continue
+            topic = str(chunk.get("metadata", {}).get("video_topic") or chunk.get("axis_label") or "").strip()
+            if topic:
+                counts[topic] = counts.get(topic, 0) + 1
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        return [topic for topic, _count in ordered[:limit]]
+
     def _video_hits(self, query: str, limit: int = 2) -> list[dict[str, Any]]:
         """The catalogue rows that answer a video request, whatever the crop scoping says.
 
