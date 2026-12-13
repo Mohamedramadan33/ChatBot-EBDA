@@ -99,6 +99,10 @@ class GeminiGenAIEmbeddingFunction(EmbeddingFunction[Documents]):
 
 
 # Subjects that appear in a crop column but are not crops (compared without "ال").
+COMMON_CROP_NAMES = {
+    "فول": "الفول البلدي",
+}
+
 NON_CROP_TOPICS = frozenset(
     strip_definite_article(topic)
     for topic in (
@@ -214,6 +218,13 @@ class AgronomyRAGPipeline:
                     found.append((span, crop))
                     break
         if not found:
+            # Short everyday names, tried only when no full crop name matched: a farmer says
+            # "الفول" for faba bean, while "فول الصويا" and "الفول السوداني" match in full above.
+            known = {crop for crop, _tokens in self._crop_tokens}
+            for token in query_tokens:
+                crop = COMMON_CROP_NAMES.get(token)
+                if crop and crop in known:
+                    return [crop]
             return []
         found.sort(reverse=True)
         longest = found[0][0]
