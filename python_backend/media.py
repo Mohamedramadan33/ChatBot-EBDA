@@ -15,15 +15,15 @@ import logging
 
 import httpx
 
-from .config import settings
+from .config import GENERATION_FALLBACK_MODELS, settings
 
 logger = logging.getLogger("agripulse")
 
 GRAPH_MEDIA_URL = "https://graph.facebook.com/v21.0/{media_id}"
 
 TRANSCRIBE_PROMPT = (
-    "فرّغ هذه الرسالة الصوتية باللغة العربية أو اللهجة المصرية بدقة كما نطقها المزارع، "
-    "واكتب النص فقط."
+    "فرّغ هذه الرسالة الصوتية بدقة كما نطقها المزارع وبنفس اللغة اللي اتكلم بيها "
+    "(عربي/لهجة مصرية، أو إنجليزي، أو ألماني)، واكتب النص فقط بدون أي إضافة."
 )
 
 
@@ -86,19 +86,24 @@ async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", cli
         logger.info("No GEMINI_API_KEY: a voice note cannot be transcribed.")
         return ""
 
-    def _sync_call() -> str:
+    def _sync_call(model: str) -> str:
         from google.genai import types
 
         clean_mime = (mime_type or "audio/ogg").split(";")[0].strip() or "audio/ogg"
         part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
         response = client.models.generate_content(
-            model=settings.generation_model,
+            model=model,
             contents=[types.Content(role="user", parts=[part, types.Part.from_text(text=TRANSCRIBE_PROMPT)])],
         )
         return (response.text or "").strip()
 
-    try:
-        return await asyncio.to_thread(_sync_call)
-    except Exception as exc:
-        logger.warning("Audio transcription failed: %s", exc)
-        return ""
+    # A busy or retired model (503 / 404) must not lose the farmer's voice note.
+    for model in dict.fromkeys((settings.generation_model, *GENERATION_FALLBACK_MODELS)):
+        try:
+            transcript = await asyncio.to_thread(_sync_call, model)
+        except Exception as exc:
+            logger.warning("Audio transcription failed on %s: %s", model, exc)
+            continue
+        if transcript:
+            return transcript
+    return ""

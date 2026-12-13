@@ -17,7 +17,9 @@ from pydantic import BaseModel, Field
 
 from .answers import finalize_answer
 from .channels import (
+    dispatch_messenger_audio,
     dispatch_messenger_reply,
+    dispatch_whatsapp_audio,
     dispatch_whatsapp_reply,
     parse_messenger_inbound,
     parse_payload,
@@ -25,7 +27,7 @@ from .channels import (
     verify_meta_signature,
     verify_meta_webhook,
 )
-from .config import settings
+from .config import GENERATION_FALLBACK_MODELS, settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
 from .flow_engine import evaluate_flow_turn
 from .idempotency import is_duplicate
@@ -41,7 +43,8 @@ from .axis_intent import detect_axes
 from .i18n import canonical_label, detect_language, label_title, t
 from .router import asks_about_joining, mentions_association, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
-from .vision import VISION_FALLBACK_ANSWER, VISION_QUERY_PLACEHOLDER, vision_prompt_suffix
+from .speech import should_reply_with_voice, synthesize
+from .vision import IDENTIFY_PROMPT, VISION_FALLBACK_ANSWER, VISION_QUERY_PLACEHOLDER, vision_prompt_suffix
 from .weather_advisory import spray_and_irrigation_advisory
 
 logger = logging.getLogger("agripulse")
@@ -75,8 +78,6 @@ registrations = RegistrationStore()
 # Where each conversation is inside the guided flow. The answers themselves are not kept
 # here (the session store owns the transcript); this is only the menu state.
 _flow_states: dict[str, dict[str, Any]] = {}
-# Tried in order after GEMINI_MODEL when a call fails (retired model, 503, quota).
-GENERATION_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash")
 # The crop a session last asked about, so "وبتتسمد بإيه؟" after a moringa question is
 # read as a moringa question. In memory, like the flow state.
 _last_crop: dict[str, str] = {}
@@ -149,6 +150,35 @@ def _translate_query_to_arabic(text: str) -> str:
     except Exception as exc:
         logger.warning("Query translation failed, retrieving with the original text: %s", exc)
         return text
+
+
+def _identify_attachment(data: bytes, mime_type: str) -> str:
+    """One Arabic line naming the crop and problem in a photo, so retrieval can find the
+    association's own treatment for it instead of answering from the photo alone."""
+    if genai_client is None or not data:
+        return ""
+    for candidate_model in dict.fromkeys((settings.generation_model, *GENERATION_FALLBACK_MODELS)):
+        try:
+            response = genai_client.models.generate_content(
+                model=candidate_model,
+                contents=[
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part.from_bytes(data=data, mime_type=mime_type),
+                            types.Part.from_text(text=IDENTIFY_PROMPT),
+                        ],
+                    )
+                ],
+                config=types.GenerateContentConfig(temperature=0),
+            )
+        except Exception as exc:
+            logger.warning("Attachment identification failed on %s: %s", candidate_model, exc)
+            continue
+        line = (response.text or "").strip().splitlines()
+        if line and not _CJK.search(line[0]):
+            return line[0][:200]
+    return ""
 
 
 def _contextual_query(session_id: str, text: str) -> str:
@@ -506,6 +536,16 @@ async def _run_advisor_turn_arabic(
     # 4. Retrieval is the entry point for the question itself.
     foreign_text = detect_language(text) in ("en", "de")
     search_text = _translate_query_to_arabic(text) if foreign_text else text
+    attachment_bytes: bytes | None = None
+    if has_image:
+        try:
+            attachment_bytes = base64.b64decode(re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip())
+        except Exception:
+            logger.warning("Could not decode the attached file; continuing without it.")
+        # Name what is in the photo first, then search the files for it.
+        seen_in_photo = _identify_attachment(attachment_bytes or b"", image_mime)
+        if seen_in_photo:
+            search_text = f"{search_text} {seen_in_photo}".strip()
     query = _contextual_query(session_id, search_text) if search_text else VISION_QUERY_PLACEHOLDER
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
     about_association = bool(text) and (mentions_association(text) or mentions_association(search_text))
@@ -527,13 +567,9 @@ async def _run_advisor_turn_arabic(
         prompt += ABOUT_ASSOCIATION_INSTRUCTION
 
     image_parts: list[Any] = []
-    if has_image:
-        clean_b64 = re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip()
-        try:
-            image_parts.append(types.Part.from_bytes(data=base64.b64decode(clean_b64), mime_type=image_mime))
-            prompt += vision_prompt_suffix()
-        except Exception:
-            logger.warning("Could not decode the attached image; continuing without it.")
+    if attachment_bytes:
+        image_parts.append(types.Part.from_bytes(data=attachment_bytes, mime_type=image_mime))
+        prompt += vision_prompt_suffix(image_mime)
 
     raw_answer = _generate_answer(prompt, history, image_parts)
     if not raw_answer:
@@ -683,7 +719,7 @@ async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, A
                 "answer": format_message_for_channel(VOICE_NOTE_UNREADABLE, channel),
             }
 
-    return await run_advisor_turn(
+    turn = await run_advisor_turn(
         session_id=event["session_id"],
         user_message=text,
         channel=channel,
@@ -691,6 +727,24 @@ async def _run_channel_event(event: dict[str, Any], channel: str) -> dict[str, A
         image_base64=image_base64,
         image_mime=image_mime,
     )
+    turn["reply_with_voice"] = should_reply_with_voice(farmer_sent_voice=(kind == "audio"))
+    if kind == "audio":
+        turn["transcript"] = text
+    return turn
+
+
+async def _deliver_voice_reply(turn: dict[str, Any], recipient: str, channel: str) -> dict[str, Any] | None:
+    """After the text reply, send the same answer as a voice note when the turn asks for it."""
+    if not turn.get("reply_with_voice"):
+        return None
+    audio, mime_type = await synthesize(str(turn.get("answer") or ""), turn.get("language", "ar"))
+    if not audio:
+        return {"dispatched": False, "reason": "speech unavailable"}
+    if channel == "whatsapp":
+        return await dispatch_whatsapp_audio(recipient, audio, mime_type)
+    if channel == "instagram":
+        return await dispatch_messenger_audio(recipient, audio, mime_type, access_token=settings.instagram_access_token)
+    return await dispatch_messenger_audio(recipient, audio, mime_type)
 
 
 @app.get("/webhooks/whatsapp")
@@ -715,7 +769,8 @@ async def whatsapp_inbound(request: Request, x_hub_signature_256: str | None = H
         delivery = await dispatch_whatsapp_reply(
             event["external_user_id"], turn["answer"], turn.get("quick_replies"), language=turn.get("language", "ar")
         )
-        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
+        voice = await _deliver_voice_reply(turn, event["external_user_id"], "whatsapp")
+        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery, "voice_delivery": voice})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
 
@@ -741,7 +796,42 @@ async def messenger_inbound(request: Request, x_hub_signature_256: str | None = 
         delivery = await dispatch_messenger_reply(
             event["external_user_id"], turn["answer"], turn.get("quick_replies"), language=turn.get("language", "ar")
         )
-        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
+        voice = await _deliver_voice_reply(turn, event["external_user_id"], "messenger")
+        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery, "voice_delivery": voice})
+    return {"status": "processed", "events_handled": len(results), "results": results}
+
+
+@app.get("/webhooks/instagram")
+async def instagram_verify(
+    hub_mode: str | None = Query(default=None, alias="hub.mode"),
+    hub_verify_token: str | None = Query(default=None, alias="hub.verify_token"),
+    hub_challenge: str | None = Query(default=None, alias="hub.challenge"),
+):
+    return verify_meta_webhook(hub_mode, hub_verify_token, hub_challenge, settings.instagram_verify_token)
+
+
+@app.post("/webhooks/instagram")
+async def instagram_inbound(request: Request, x_hub_signature_256: str | None = Header(default=None)) -> dict[str, Any]:
+    """Instagram direct messages: same payload shape and Send API as Messenger, own token."""
+    raw_body = await request.body()
+    verify_meta_signature(raw_body, x_hub_signature_256, settings.meta_app_secret)
+    payload = parse_payload(raw_body)
+    results = []
+    for event in parse_messenger_inbound(payload):
+        if is_duplicate(f"ig:{event.get('message_id', '')}"):
+            continue
+        event["session_id"] = event["session_id"].replace("messenger:", "instagram:", 1)
+        # Instagram renders Messenger-style text; it is formatted like a Messenger reply.
+        turn = await _run_channel_event(event, channel="messenger")
+        delivery = await dispatch_messenger_reply(
+            event["external_user_id"],
+            turn["answer"],
+            turn.get("quick_replies"),
+            language=turn.get("language", "ar"),
+            access_token=settings.instagram_access_token,
+        )
+        voice = await _deliver_voice_reply(turn, event["external_user_id"], "instagram")
+        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery, "voice_delivery": voice})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
 

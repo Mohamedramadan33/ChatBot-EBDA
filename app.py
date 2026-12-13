@@ -20,6 +20,7 @@ import logging
 import mimetypes
 import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from python_backend.main import (
     run_advisor_turn,
 )
 from python_backend.media import transcribe_audio
+from python_backend.speech import should_reply_with_voice, synthesize
 from python_backend.weather_advisory import spray_and_irrigation_advisory
 
 logging.basicConfig(level=logging.INFO)
@@ -213,12 +215,23 @@ def _image_payload(image_path: str | None) -> tuple[str | None, str]:
         return None, "image/jpeg"
     raw = path.read_bytes()
     mime, _ = mimetypes.guess_type(str(path))
-    if mime in ("image/jpeg", "image/png", "image/webp"):
+    if mime in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
         return base64.b64encode(raw).decode("ascii"), mime
     with Image.open(path) as image:
         buffer = io.BytesIO()
         image.convert("RGB").save(buffer, format="JPEG", quality=88)
         return base64.b64encode(buffer.getvalue()).decode("ascii"), "image/jpeg"
+
+
+async def _voice_file(answer: str, language: str) -> str | None:
+    """The answer as an MP3 file for the audio player, or None when speech is unavailable."""
+    audio, _ = await synthesize(answer, language)
+    if not audio:
+        return None
+    handle = tempfile.NamedTemporaryFile(prefix="ebda_reply_", suffix=".mp3", delete=False)
+    handle.write(audio)
+    handle.close()
+    return handle.name
 
 
 async def send_turn(
@@ -227,13 +240,16 @@ async def send_turn(
     image_path: str | None,
     history: list[dict[str, str]] | None,
     session_id: str,
+    speak: bool = False,
+    file_path: str | None = None,
+    voice_note: bool = False,
 ):
     skin = SKINS[skin_key]
     history = list(history or [])
     text = (text or "").strip()
-    image_b64, image_mime = _image_payload(image_path)
+    image_b64, image_mime = _image_payload(image_path or file_path)
     if not text and not image_b64:
-        return render_chat(skin_key, history), history, "", session_id
+        return render_chat(skin_key, history), history, "", session_id, None
 
     # present_options=False: the farmer types (or speaks) and gets an answer. No menus,
     # no choice buttons - the guided flow still runs on the messaging channels.
@@ -246,9 +262,13 @@ async def send_turn(
         image_mime=image_mime,
         present_options=False,
     )
-    history.append({"role": "user", "content": text or "📷 صورة نبات مرفقة"})
-    history.append({"role": "assistant", "content": str(turn.get("answer") or "")})
-    return render_chat(skin_key, history), history, "", session_id
+    attachment_note = "📄 ملف مرفق" if image_mime == "application/pdf" else "📷 صورة نبات مرفقة"
+    shown = ("🎤 " + text) if voice_note else text
+    history.append({"role": "user", "content": shown or attachment_note})
+    answer = str(turn.get("answer") or "")
+    history.append({"role": "assistant", "content": answer})
+    voice_path = await _voice_file(answer, turn.get("language", "ar")) if should_reply_with_voice(bool(speak)) else None
+    return render_chat(skin_key, history), history, "", session_id, voice_path
 
 
 async def send_voice(
@@ -261,15 +281,16 @@ async def send_voice(
     skin = SKINS[skin_key]
     history = list(history or [])
     if not audio_path:
-        return render_chat(skin_key, history), history, "", session_id
+        return render_chat(skin_key, history), history, "", session_id, None
     raw = Path(str(audio_path)).read_bytes()
     mime, _ = mimetypes.guess_type(str(audio_path))
     transcript = await transcribe_audio(raw, mime or "audio/wav")
     if not transcript:
         history.append({"role": "user", "content": "🎤 رسالة صوتية"})
         history.append({"role": "assistant", "content": VOICE_NOTE_UNREADABLE})
-        return render_chat(skin_key, history), history, "", session_id
-    return await send_turn(skin_key, transcript, None, history, session_id)
+        return render_chat(skin_key, history), history, "", session_id, None
+    # A voice note is answered with voice too (VOICE_REPLIES=auto).
+    return await send_turn(skin_key, transcript, None, history, session_id, speak=True, voice_note=True)
 
 
 async def send_location(
@@ -302,6 +323,7 @@ def reset_chat(skin_key: str):
         [],
         "",
         "demo:%s:%s" % (skin_key, uuid.uuid4().hex[:8]),
+        None,
     )
 
 
@@ -346,12 +368,19 @@ def build_view(skin_key: str) -> None:
             scale=4,
         )
         voice_send = gr.Button("🎤 فرّغ الصوت وابعت", size="sm", scale=1)
+    reply_audio = gr.Audio(label="🔊 الرد بالصوت", type="filepath", interactive=False, autoplay=True)
+    speak = gr.Checkbox(value=False, label="🔊 رد بالصوت على الأسئلة المكتوبة كمان")
     with gr.Accordion("📷 صورة نبات · 📍 موقع المزرعة", open=False):
         image = gr.Image(
             label="ارفع صورة ورقة أو آفة (تشخيص عضوي)",
             type="filepath",
             sources=["upload", "webcam"],
             height=150,
+        )
+        document = gr.File(
+            label="📄 أو ارفع تحليل تربة / مياه (PDF)",
+            file_types=[".pdf"],
+            type="filepath",
         )
         with gr.Row():
             latitude = gr.Number(value=30.6667, label="خط العرض", scale=1)
@@ -360,9 +389,9 @@ def build_view(skin_key: str) -> None:
         location_button = gr.Button("🌤️ طقس المزرعة وتوقيت الرش", size="sm")
     reset = gr.Button("🔄 محادثة جديدة", size="sm")
 
-    outputs = [chat, history, box, session]
-    send.click(send_turn, inputs=[skin_state, box, image, history, session], outputs=outputs)
-    box.submit(send_turn, inputs=[skin_state, box, image, history, session], outputs=outputs)
+    outputs = [chat, history, box, session, reply_audio]
+    send.click(send_turn, inputs=[skin_state, box, image, history, session, speak, document], outputs=outputs)
+    box.submit(send_turn, inputs=[skin_state, box, image, history, session, speak, document], outputs=outputs)
     voice_send.click(send_voice, inputs=[skin_state, voice, history, session], outputs=outputs)
     location_button.click(
         send_location,

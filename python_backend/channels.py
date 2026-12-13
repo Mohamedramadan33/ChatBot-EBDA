@@ -116,13 +116,15 @@ def parse_whatsapp_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     event["location_label"] = str(
                         location.get("name") or location.get("address") or "موقع المزرعة"
                     )
-                elif msg_type in ("image", "audio"):
+                elif msg_type in ("image", "audio", "document"):
                     media = msg.get(msg_type, {}) or {}
-                    event["kind"] = msg_type
-                    event["mime_type"] = str(
-                        media.get("mime_type") or ("image/jpeg" if msg_type == "image" else "audio/ogg")
-                    )
-                    if msg_type == "image":
+                    mime = str(media.get("mime_type") or {"image": "image/jpeg", "audio": "audio/ogg"}.get(msg_type, ""))
+                    if msg_type == "document" and not (mime.startswith("image/") or mime == "application/pdf"):
+                        continue  # only PDFs and photos sent as files can be read
+                    # A document (soil/water test PDF) is read like a photo: attached to the turn.
+                    event["kind"] = "audio" if msg_type == "audio" else "image"
+                    event["mime_type"] = mime
+                    if msg_type in ("image", "document"):
                         event["text"] = (media.get("caption") or "").strip()
                     if media.get("base64"):
                         event["media_b64"] = str(media["base64"])
@@ -274,6 +276,12 @@ def parse_messenger_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     parsed["latitude"] = float(coordinates["lat"])
                     parsed["longitude"] = float(coordinates["lon"])
                     parsed["location_label"] = str(attachment.get("title") or "موقع المزرعة")
+                elif attachment_type == "file" and parsed["kind"] == "text" and payload_obj.get("url"):
+                    url = str(payload_obj["url"])
+                    if url.split("?")[0].lower().endswith(".pdf"):
+                        parsed["kind"] = "image"
+                        parsed["mime_type"] = "application/pdf"
+                        parsed["media_url"] = url
                 elif attachment_type == "audio" and not parsed["text"] and parsed["kind"] == "text":
                     if payload_obj.get("url"):
                         parsed["kind"] = "audio"
@@ -290,8 +298,9 @@ async def dispatch_messenger_reply(
     reply_text: str,
     choices: list[str] | None = None,
     language: str = "ar",
+    access_token: str | None = None,
 ) -> dict[str, Any]:
-    """Send outbound Facebook Messenger reply via Graph API Send endpoint (plain Arabic + Quick Replies)."""
+    """Send outbound Facebook Messenger (or Instagram, with its own token) reply via Graph API Send endpoint (plain Arabic + Quick Replies)."""
     clean_text = format_message_for_channel(reply_text, "messenger", bool(choices), language=language)
     valid_choices = [c for c in (choices or []) if c][:13]
     msg_obj: dict[str, Any] = {"text": clean_text}
@@ -310,14 +319,66 @@ async def dispatch_messenger_reply(
         "messaging_type": "RESPONSE",
         "message": msg_obj,
     }
-    if not settings.messenger_page_access_token:
+    token = access_token if access_token is not None else settings.messenger_page_access_token
+    if not token:
         return {"dispatched": False, "mode": "sandbox_preview", "graph_payload": outbound_body}
 
     url = "https://graph.facebook.com/v21.0/me/messages"
-    params = {"access_token": settings.messenger_page_access_token}
+    params = {"access_token": token}
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.post(url, params=params, json=outbound_body)
         return {"dispatched": resp.is_success, "status_code": resp.status_code, "graph_payload": outbound_body}
+
+
+async def dispatch_whatsapp_audio(recipient_phone: str, audio: bytes, mime_type: str = "audio/mpeg") -> dict[str, Any]:
+    """Send a voice reply: upload the audio to WhatsApp, then send it as an audio message."""
+    if not settings.whatsapp_access_token or not settings.whatsapp_phone_number_id:
+        return {"dispatched": False, "mode": "sandbox_preview", "audio_bytes": len(audio)}
+    headers = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
+    base = f"https://graph.facebook.com/v21.0/{settings.whatsapp_phone_number_id}"
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        upload = await client.post(
+            f"{base}/media",
+            headers=headers,
+            data={"messaging_product": "whatsapp", "type": mime_type},
+            files={"file": ("reply.mp3", audio, mime_type)},
+        )
+        media_id = upload.json().get("id") if upload.is_success else None
+        if not media_id:
+            return {"dispatched": False, "status_code": upload.status_code, "stage": "upload"}
+        resp = await client.post(
+            f"{base}/messages",
+            headers=headers,
+            json={
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": recipient_phone,
+                "type": "audio",
+                "audio": {"id": media_id},
+            },
+        )
+        return {"dispatched": resp.is_success, "status_code": resp.status_code}
+
+
+async def dispatch_messenger_audio(
+    recipient_psid: str, audio: bytes, mime_type: str = "audio/mpeg", access_token: str | None = None
+) -> dict[str, Any]:
+    """Send a voice reply on Messenger (or Instagram) as an audio attachment."""
+    token = access_token if access_token is not None else settings.messenger_page_access_token
+    if not token:
+        return {"dispatched": False, "mode": "sandbox_preview", "audio_bytes": len(audio)}
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            "https://graph.facebook.com/v21.0/me/messages",
+            params={"access_token": token},
+            data={
+                "recipient": json.dumps({"id": recipient_psid}),
+                "messaging_type": "RESPONSE",
+                "message": json.dumps({"attachment": {"type": "audio", "payload": {"is_reusable": False}}}),
+            },
+            files={"filedata": ("reply.mp3", audio, mime_type)},
+        )
+        return {"dispatched": resp.is_success, "status_code": resp.status_code}
 
 
 def parse_payload(raw_body: bytes) -> dict[str, Any]:
