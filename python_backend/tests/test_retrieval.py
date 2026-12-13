@@ -1,13 +1,14 @@
 """Retrieval tests: the right axis comes back, and nothing comes back when it should not."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from python_backend.rag_pipeline import AgronomyRAGPipeline
 
-DATA = Path(__file__).resolve().parents[2] / "data"
+DATA = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
 
 pytestmark = pytest.mark.skipif(
     not (DATA / "association_plants_database.csv").exists(),

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-DATA = Path(__file__).resolve().parents[2] / "data"
+DATA = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
 SECRET = "test-meta-app-secret"
 
 pytestmark = pytest.mark.skipif(

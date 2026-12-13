@@ -6,6 +6,7 @@ everything about the crop at once.
 """
 from __future__ import annotations
 
+import os
 import csv
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from python_backend.chunking import (
     split_long_text,
 )
 
-DATA = Path(__file__).resolve().parents[2] / "data"
+DATA = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
 CROPS_CSV = DATA / "association_plants_database.csv"
 
 pytestmark = pytest.mark.skipif(not CROPS_CSV.exists(), reason="association data files are not present")
