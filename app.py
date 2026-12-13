@@ -444,6 +444,8 @@ footer,footer a{color:#4b5b52 !important;}
     display:block !important;margin-left:0 !important;margin-right:0 !important;}
   #chatbot .avatar-container{display:none !important;}
   #chatbot .message-buttons{display:none !important;}
+  /* The chat's floating toolbar would sit on the first line of a full-width bubble. */
+  #chatbot .icon-button-wrapper{display:none !important;}
   #chatbot .message-row .flex-wrap{width:100% !important;max-width:100% !important;display:block !important;}
   #chatbot .message-row .message,
   #chatbot .message-row .message .message{font-size:14px !important;line-height:1.65 !important;
