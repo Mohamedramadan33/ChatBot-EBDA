@@ -438,9 +438,10 @@ body,html{background:#ffffff !important;}
 footer,footer a{color:#4b5b52 !important;}
 /* A phone screen: the bubbles keep their padding and never run edge to edge. */
 @media (max-width:420px){
-  .gradio-container{padding-left:8px !important;padding-right:8px !important;}
-  #chatbot .message-row{padding:9px 10px !important;}
-  #chatbot .message-row .message{font-size:14px !important;line-height:1.6 !important;}
+  .gradio-container{padding-left:6px !important;padding-right:6px !important;}
+  #chatbot .message-row{padding:9px 10px !important;width:100% !important;}
+  #chatbot .message-row .message{font-size:14px !important;line-height:1.6 !important;width:100% !important;}
+  #chatbot .message-buttons{display:none !important;}
 }
 
     .gradio-container { max-width: 1680px !important; }
