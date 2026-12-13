@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..answers import GENERAL_ADVICE_LABEL, NO_EVIDENCE_MARKER
 from ..config import settings
 from ..text_normalize import normalize_for_match, strip_definite_article
 
@@ -176,10 +175,12 @@ def score_retrieval(pipeline: Any, questions: list[dict[str, Any]], top_k: int =
     }
 
 
-def score_answer(answer: str, question: dict[str, Any]) -> dict[str, Any]:
+def score_answer(answer: str, question: dict[str, Any], has_evidence: bool = True) -> dict[str, Any]:
     normalized_answer = normalize_for_match(answer)
     if question["type"] in {"out_of_scope", "uncovered"}:
-        refused = NO_EVIDENCE_MARKER in answer or GENERAL_ADVICE_LABEL in answer
+        # The association dropped the no-evidence notice: an answer the files do not cover
+        # is now told apart by the evidence gate, and it closes with the engineer line.
+        refused = not has_evidence
         return {"id": question["id"], "correct": refused, "kind": "refusal", "detail": "refused" if refused else "answered as if sourced"}
 
     expected = [normalize_for_match(anchor) for anchor in question.get("expect_any_of", [])]
@@ -285,7 +286,7 @@ def main() -> int:
                 if not raw and hits:
                     raw = hits[0]["text"]
                 finalized = finalize_answer(raw, hits)
-                scored = score_answer(finalized["answer"], question)
+                scored = score_answer(finalized["answer"], question, has_evidence=finalized["has_evidence"])
                 rows.append(scored)
                 flag = "ok " if scored["correct"] else "BAD"
                 print(f"  {flag} {scored['id']} {question['question'][:60]}")

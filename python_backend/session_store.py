@@ -67,8 +67,72 @@ class SessionAndFeedbackStore:
                     promoted_to_rag INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS answers_log (
+                    message_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    channel TEXT NOT NULL DEFAULT '',
+                    language TEXT NOT NULL DEFAULT '',
+                    query_text TEXT NOT NULL DEFAULT '',
+                    assistant_text TEXT NOT NULL DEFAULT '',
+                    has_evidence INTEGER NOT NULL DEFAULT 0,
+                    suggestions_json TEXT NOT NULL DEFAULT '[]',
+                    retrieved_chunks_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS last_suggestions (
+                    session_id TEXT PRIMARY KEY,
+                    questions_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS handoffs (
+                    handoff_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    channel TEXT NOT NULL DEFAULT '',
+                    language TEXT NOT NULL DEFAULT '',
+                    question TEXT NOT NULL DEFAULT '',
+                    destination TEXT NOT NULL DEFAULT '',
+                    passed_on INTEGER NOT NULL DEFAULT 0,
+                    reason TEXT NOT NULL DEFAULT '',
+                    crop TEXT NOT NULL DEFAULT '',
+                    governorate TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
+            self._migrate(conn)
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Add the columns a newer build needs to a database an older build created.
+
+        `feedback` gained the channel, the language and whether retrieval found evidence,
+        so the dashboard can split ratings the same way it splits answers. Existing rows
+        keep empty values, which the dashboard shows as unknown rather than guessing.
+        """
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(feedback)").fetchall()}
+        for column, ddl in (
+            ("channel", "ALTER TABLE feedback ADD COLUMN channel TEXT NOT NULL DEFAULT ''"),
+            ("language", "ALTER TABLE feedback ADD COLUMN language TEXT NOT NULL DEFAULT ''"),
+            ("has_evidence", "ALTER TABLE feedback ADD COLUMN has_evidence INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in existing:
+                conn.execute(ddl)
+
+        # `handoffs` gained why the request came in (the farmer asked for a person, or the
+        # answer concluded the case is beyond organic control) and the crop and governorate
+        # that go with it, so the dashboard can show escalations and not only requests.
+        handoff_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(handoffs)").fetchall()
+        }
+        for column, ddl in (
+            ("reason", "ALTER TABLE handoffs ADD COLUMN reason TEXT NOT NULL DEFAULT ''"),
+            ("crop", "ALTER TABLE handoffs ADD COLUMN crop TEXT NOT NULL DEFAULT ''"),
+            ("governorate", "ALTER TABLE handoffs ADD COLUMN governorate TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in handoff_columns:
+                conn.execute(ddl)
 
     def get_or_create_session(
         self,
@@ -166,6 +230,9 @@ class SessionAndFeedbackStore:
         rating: int,
         category: str = "general",
         comment: str = "",
+        channel: str = "",
+        language: str = "",
+        has_evidence: int | None = None,
     ) -> dict[str, Any]:
         """Store thumbs up (+1) or thumbs down (-1) rating with retrieved chunk lineage for RAG auditing."""
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -186,18 +253,35 @@ class SessionAndFeedbackStore:
             citations_json = msg_row["citations_json"] if msg_row else "[]"
             query_text = prev_user["content"] if prev_user else ""
 
+            # A rating sent from a chat door carries no channel of its own; the session does.
+            if not channel or has_evidence is None:
+                session_row = conn.execute(
+                    "SELECT channel FROM sessions WHERE session_id = ?", (session_id,)
+                ).fetchone()
+                if not channel and session_row:
+                    channel = session_row["channel"] or ""
+            if has_evidence is None:
+                logged = conn.execute(
+                    "SELECT has_evidence FROM answers_log WHERE message_id = ?", (message_id,)
+                ).fetchone()
+                has_evidence = int(logged["has_evidence"]) if logged else 0
+
             conn.execute(
                 """
                 INSERT INTO feedback (
                     feedback_id, message_id, session_id, rating, category, comment,
-                    query_text, assistant_text, retrieved_chunks_json, promoted_to_rag, created_at
+                    query_text, assistant_text, retrieved_chunks_json, promoted_to_rag, created_at,
+                    channel, language, has_evidence
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
                 ON CONFLICT(message_id) DO UPDATE SET
                     rating = excluded.rating,
                     category = excluded.category,
                     comment = excluded.comment,
-                    created_at = excluded.created_at
+                    created_at = excluded.created_at,
+                    channel = excluded.channel,
+                    language = excluded.language,
+                    has_evidence = excluded.has_evidence
                 """,
                 (
                     feedback_id,
@@ -210,6 +294,178 @@ class SessionAndFeedbackStore:
                     assistant_text,
                     citations_json,
                     now,
+                    channel,
+                    language,
+                    int(has_evidence or 0),
                 ),
             )
         return {"feedback_id": feedback_id, "message_id": message_id, "rating": rating, "category": category}
+
+    # ---- the answer log and the suggestions a session was last offered ---------------
+
+    def log_answer(
+        self,
+        message_id: str,
+        session_id: str,
+        channel: str,
+        language: str,
+        query_text: str,
+        assistant_text: str,
+        has_evidence: bool,
+        suggestions: list[str] | None = None,
+        retrieved: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """One row per answer, rated or not: this is what the dashboard counts."""
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO answers_log (
+                    message_id, session_id, channel, language, query_text, assistant_text,
+                    has_evidence, suggestions_json, retrieved_chunks_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(message_id) DO NOTHING
+                """,
+                (
+                    message_id,
+                    session_id,
+                    channel,
+                    language,
+                    (query_text or "")[:2000],
+                    (assistant_text or "")[:8000],
+                    1 if has_evidence else 0,
+                    json.dumps(suggestions or [], ensure_ascii=False),
+                    json.dumps(retrieved or [], ensure_ascii=False)[:8000],
+                    now,
+                ),
+            )
+
+    def set_last_suggestions(self, session_id: str, questions: list[str]) -> None:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO last_suggestions (session_id, questions_json, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    questions_json = excluded.questions_json,
+                    created_at = excluded.created_at
+                """,
+                (session_id, json.dumps(questions or [], ensure_ascii=False), now),
+            )
+
+    def get_last_suggestions(self, session_id: str) -> list[str]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT questions_json FROM last_suggestions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        if not row:
+            return []
+        try:
+            questions = json.loads(row["questions_json"])
+        except Exception:
+            return []
+        return [str(question) for question in questions] if isinstance(questions, list) else []
+
+    def last_assistant_message_id(self, session_id: str) -> str:
+        """The answer a chat rating refers to: the newest assistant turn in the session."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT message_id FROM messages
+                WHERE session_id = ? AND role = 'assistant'
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+        return row["message_id"] if row else ""
+
+    def count_answers(self, session_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'",
+                (session_id,),
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def answer_log_rows(self, limit: int = 5000) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM answers_log ORDER BY rowid DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def feedback_rows(self, limit: int = 5000) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM feedback ORDER BY rowid DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---- a farmer asking for a person ------------------------------------------------
+
+    def log_handoff(
+        self,
+        session_id: str,
+        channel: str,
+        language: str,
+        question: str,
+        destination: str = "",
+        passed_on: bool = False,
+        reason: str = "",
+        crop: str = "",
+        governorate: str = "",
+    ) -> dict[str, Any]:
+        """Record the request whether or not a destination was configured to receive it."""
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        handoff_id = f"ho_{uuid.uuid4().hex[:12]}"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO handoffs (
+                    handoff_id, session_id, channel, language, question, destination, passed_on,
+                    reason, crop, governorate, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    handoff_id,
+                    session_id,
+                    channel,
+                    language,
+                    (question or "")[:1000],
+                    destination,
+                    1 if passed_on else 0,
+                    reason,
+                    crop,
+                    governorate,
+                    now,
+                ),
+            )
+        return {
+            "handoff_id": handoff_id,
+            "session_id": session_id,
+            "passed_on": bool(passed_on),
+            "destination": destination,
+        }
+
+    def handoff_rows(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM handoffs ORDER BY rowid DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def recent_user_questions(self, session_id: str, limit: int = 3) -> list[str]:
+        """The last few things the farmer asked, for the handoff summary."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT content FROM messages
+                WHERE session_id = ? AND role = 'user'
+                ORDER BY rowid DESC LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+        return [row["content"] for row in reversed(rows)]

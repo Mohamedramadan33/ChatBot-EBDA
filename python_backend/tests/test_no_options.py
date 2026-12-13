@@ -78,11 +78,17 @@ def test_free_text_question_answers_with_citations(main_module):
 def test_uncovered_question_is_refused_not_invented(main_module):
     turn = _turn(main_module, "noopt:price", "سعر الطماطم النهاردة كام؟", present_options=False)
     assert turn["has_evidence"] is False
-    assert "مفيش في ملفات الجمعية" in turn["answer"]
+    # No disclaimer, no invented facts: the answer stands on its own and closes with the
+    # engineer line, with no phone number because ENGINEER_PHONE is unset here.
+    assert "مفيش في ملفات الجمعية" not in turn["answer"]
+    assert "أفضل حاجة إنك تكلم مهندس من الجمعية" in turn["answer"]
 
 
 def test_voice_note_without_a_key_is_explicit(main_module):
     from python_backend.media import transcribe_audio
 
     assert asyncio.run(transcribe_audio(b"fake-audio", "audio/ogg")) == ""
-    assert "تعذر تفريغها" in main_module.VOICE_NOTE_UNREADABLE
+    # The notice became one message per language when the doors went trilingual; the
+    # Arabic text still says the same thing.
+    assert "تعذر تفريغها" in main_module.VOICE_NOTE_UNREADABLE["ar"]
+    assert set(main_module.VOICE_NOTE_UNREADABLE) == {"ar", "en", "de"}

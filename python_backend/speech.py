@@ -31,13 +31,15 @@ DEFAULT_VOICES = {
 # A voice note longer than this is hard to follow on a phone; the text has the rest.
 MAX_SPOKEN_CHARS = 900
 
-_SOURCES_MARKERS = ("📄", "المصادر من ملفات الجمعية", "Sources from the association", "Quellen aus den Unterlagen")
+_SOURCES_MARKERS = ("📄", "المصادر من ملفات الجمعية", "Sources from the association", "Quellen aus den Unterlagen", "Quellen aus den Dateien")
 _VIDEO_MARKERS = ("فيديوهات إرشادية", "Guidance videos", "Lehrvideos")
 
 
 def voice_mode() -> str:
     mode = (os.environ.get("VOICE_REPLIES") or "auto").strip().lower()
-    return mode if mode in ("auto", "always", "off") else "auto"
+    if mode in ("0", "false", "no", "off"):
+        return "off"
+    return "always" if mode == "always" else "auto"
 
 
 def should_reply_with_voice(farmer_sent_voice: bool) -> bool:

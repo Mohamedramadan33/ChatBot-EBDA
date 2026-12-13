@@ -1,16 +1,35 @@
-"""Detect which of the seven axes a farmer's question is about.
+"""Detect which subject axis a question is about.
 
 Lexical matching alone cannot connect "بيتسقى إزاي" to a sheet that says "تروى الأرض
 رية الزراعة". Detecting the axis from the question's own words, then preferring chunks
 from that axis, is what makes "a question about irrigation retrieves the irrigation
 chunk" hold for dialect phrasing. It is a soft preference, never a filter: a wrong
 guess still leaves the other axes retrievable.
+
+The two association-level axes (services, education) work the same way, so a question
+about course dates or the subscription fee is recognised as being about something the
+files cover, and is not pushed through crop vocabulary it never used.
 """
 from __future__ import annotations
 
 from .text_normalize import normalize_for_match, strip_definite_article, tokenize
 
 AXIS_INTENT_TERMS: dict[str, tuple[str, ...]] = {
+    "services": (
+        "عضوية", "العضوية", "اشتراك", "الاشتراك", "تجديد العضوية", "رسوم", "الرسوم",
+        "رسوم الاشتراك", "خدمة الأعضاء", "خدمات الجمعية", "خدمات", "دعم فني",
+        "التسجيل في الجمعية", "شهادة ديمتر", "ديمتر", "الفاتورة",
+        "membership", "fee", "fees", "services", "subscription",
+        "mitgliedschaft", "beitrag", "leistungen",
+    ),
+    "education": (
+        "إرشاد", "الإرشاد", "إرشادات", "خطوات", "خطوة", "طريقة التطبيق", "طريقة الاستخدام",
+        "متابعة", "أتابع", "تسجيل", "أسجل", "سجل", "دفتر", "تشخيص", "أشخص", "أفرق",
+        "كشف", "مسح", "تعليم", "أعلم", "خطة",
+        "guidance", "steps", "step", "scouting", "monitoring", "diagnosis", "diagnose",
+        "record", "records", "anleitung", "beratung", "schritte", "überwachung",
+        "dokumentation",
+    ),
     "environment": (
         "تربة", "التربة", "ضوء", "اضاءة", "إضاءة", "حرارة", "رطوبة", "بيئة", "مناخ", "جو",
         "شمس", "ظل", "صقيع", "برد",
