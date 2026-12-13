@@ -108,6 +108,20 @@ def _split_points(line: str) -> list[str]:
     return out
 
 
+# In a right-to-left line a figure with a hyphen or a percent sign can be drawn in the wrong
+# order ("4-5" as "5-4"). Wrapping the run in a left-to-right isolate keeps its own order
+# without changing the line's direction.
+_LATIN_OR_NUMBER = re.compile(r"[A-Za-z][A-Za-z0-9.\-–_]*|[0-9][0-9.,%/:\-–]*")
+LRI, PDI = "\u2066", "\u2069"
+
+
+def isolate_runs(line: str) -> str:
+    """Keep figures and Latin names in their own order inside an Arabic line."""
+    if not line:
+        return line
+    return _LATIN_OR_NUMBER.sub(lambda m: f"{LRI}{m.group(0)}{PDI}", line)
+
+
 def format_answer(text: str, language: str = "ar") -> str:
     """One point per line, an emoji that fits, short lines, a blank line between sections."""
     body = (text or "").strip()
@@ -186,7 +200,7 @@ def format_answer(text: str, language: str = "ar") -> str:
             if point.startswith(CONTINUATION):
                 rendered.append(f"   {point.lstrip(CONTINUATION)}")
                 continue
-            rendered.append(f"{pick_emoji(point)} {point}")
+            rendered.append(isolate_runs(f"{pick_emoji(point)} {point}"))
         if name:
             rendered.append("")
     # A stray bold marker the model left unclosed would print as literal asterisks.
