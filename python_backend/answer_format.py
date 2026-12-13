@@ -138,14 +138,15 @@ def format_answer(text: str, language: str = "ar") -> str:
             continue
         # A heading: a short line that is only a title, in bold or with a colon, and the
         # model writes both "**Title:**" and "Title:".
-        plain = _strip_lead_emoji(line.strip("*").strip())
+        cleaned = _BULLET.sub("", line).strip()
+        plain = _strip_lead_emoji(cleaned.strip("*").strip())
         if plain.endswith(":") and 2 < len(plain) <= 62:
             flush()
             heading = plain.rstrip(":").strip()
             continue
-        if line.startswith("**") and line.endswith("**") and 3 < len(line) <= 70:
+        if cleaned.startswith("**") and cleaned.endswith("**") and 3 < len(cleaned) <= 70:
             flush()
-            heading = _strip_lead_emoji(line.strip("*").strip())
+            heading = plain
             continue
         line = _BULLET.sub("", line)
         for piece in _split_points(_strip_lead_emoji(line)):
@@ -173,7 +174,9 @@ def format_answer(text: str, language: str = "ar") -> str:
             rendered.append(f"{pick_emoji(point)} {point}")
         if name:
             rendered.append("")
-    out = "\n".join(rendered).strip()
+    # A stray bold marker the model left unclosed would print as literal asterisks.
+    balanced = [line if line.count("**") % 2 == 0 else line.replace("**", "") for line in rendered]
+    out = "\n".join(balanced).strip()
     return re.sub(r"\n{3,}", "\n\n", out)
 
 
