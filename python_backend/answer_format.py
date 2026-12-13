@@ -116,6 +116,7 @@ LRI, PDI = "\u2066", "\u2069"
 
 
 _URL = re.compile(r"https?://\S+")
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
 
 
 def isolate_runs(line: str) -> str:
@@ -124,7 +125,8 @@ def isolate_runs(line: str) -> str:
     A URL is left exactly as written: the card renderer matches it, and a broken link is worse
     than a reordered figure.
     """
-    if not line:
+    if not line or not _ARABIC.search(line):
+        # An English or German line needs no isolate: the words are already in reading order.
         return line
     pieces: list[str] = []
     last = 0

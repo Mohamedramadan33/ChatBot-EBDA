@@ -790,7 +790,8 @@ async def _run_advisor_turn_arabic(
         else:
             # Silence is worse than a plain answer: say the crop is not in the catalogue.
             with_topics, without_topics = NO_VIDEO_LINE.get(language, NO_VIDEO_LINE["ar"])
-            topics = rag_pipeline.video_topics(3)
+            # The catalogue's topic names are Arabic, so only an Arabic answer lists them.
+            topics = rag_pipeline.video_topics(3) if language == "ar" else []
             if topics:
                 joined = "، ".join(topics) if language == "ar" else ", ".join(topics)
                 line = with_topics.format(topics=joined)
