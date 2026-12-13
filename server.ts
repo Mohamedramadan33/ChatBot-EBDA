@@ -33,7 +33,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
-const DATA_DIR = path.join(__dirname, "data");
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, "data");
 const PYTHON_DIR = path.join(__dirname, "python_backend");
 const STORE_DIR = path.join(__dirname, ".local_store");
 const VECTOR_STORE_FILE = path.join(STORE_DIR, "chroma_organic_ar.json");

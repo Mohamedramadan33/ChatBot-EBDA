@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-DATA = Path(__file__).resolve().parents[2] / "data"
+DATA = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
 
 pytestmark = pytest.mark.skipif(
     not (DATA / "association_plants_database.csv").exists(),

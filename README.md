@@ -55,6 +55,13 @@ short_description: AgriPulse RAG Chatbot for EBDA
 python3 python_backend/scripts/check_no_private_data.py
 ```
 
+### إعداد محلي
+
+- انسخ `.env.example` إلى `.env` وحط فيه `DATA_DIR` (فولدر البيانات بره الريبو) والمفاتيح. الباك إند بيقرا `.env` لوحده.
+- نسخة TypeScript محتاجة `firebase-applet-config.json`: انسخ `firebase-applet-config.example.json` واملاه. الملف ده مش بيترفع على git لأنه فيه مفتاح.
+- البايثون: استخدم 3.12 (chromadb مش بيدعم 3.15):
+  `uv venv --python 3.12 .venv && uv pip install -r requirements.txt -r python_backend/requirements-dev.txt`
+
 ### قبل أي نشر
 
 `github/workflows/sync.yml` بيعمل force push للريبو كله (بالبيانات) على Hugging Face Space عام

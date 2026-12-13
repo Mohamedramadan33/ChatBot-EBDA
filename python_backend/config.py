@@ -7,7 +7,19 @@ guessable default token is the same as no token, so an unset value now fails clo
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 import os
+
+# Read the repository's .env (if any) so DATA_DIR, keys and tokens set there apply to the
+# API, the demo app and the eval scripts alike. Real environment variables win.
+# The test suite sets AGRIPULSE_NO_DOTENV so a developer's real keys never reach tests.
+if not os.environ.get("AGRIPULSE_NO_DOTENV"):
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    except ImportError:  # python-dotenv is in requirements; tolerate its absence
+        pass
 
 
 def _env(name: str, default: str = "") -> str:
