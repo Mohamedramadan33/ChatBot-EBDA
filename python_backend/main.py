@@ -668,7 +668,11 @@ async def _run_advisor_turn_arabic(
     # 3. The guided flow answers the choices it was given - a menu tap, a crop name, a
     #    greeting - and never stands between a free-text question and retrieval.
     flow_turn: dict[str, Any] | None = None
-    if not has_image:
+    # A message that names a crop is a question, not a menu tap: it goes straight to
+    # retrieval. The menu is kept for a greeting, a bare choice and a flow already open.
+    active_flow = _flow_states.get(session_id)
+    names_a_crop = bool(rag_pipeline.detect_crops(text))
+    if not has_image and not (names_a_crop and not active_flow):
         flow_turn = evaluate_flow_turn(
             user_message=text,
             current_flow=_flow_states.get(session_id),

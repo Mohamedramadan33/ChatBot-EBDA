@@ -14,7 +14,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import unicodedata
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
@@ -371,10 +373,76 @@ def json_chunks(path: Path) -> Iterator[Chunk]:
             )
 
 
+_ARABIC_GLYPHS = str.maketrans(
+    {
+        "ی": "ي",
+        "ک": "ك",
+        "ۀ": "ه",
+        "\u200c": "",
+        "\u200d": "",
+        # Arabic-Indic and Persian digits, so a rate reads "30" in the index and in the
+        # answer instead of "۰۳", which the model then repeats or misreads.
+        "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+        "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+        "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
+        "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
+    }
+)
+
+
+def _clean_pdf_text(raw: str) -> str:
+    """Arabic PDFs embed presentation-form glyphs; NFKC turns them back into real letters."""
+    text = unicodedata.normalize("NFKC", raw or "")
+    text = text.translate(_ARABIC_GLYPHS)
+    # Poppler marks its right-to-left runs with embedding characters; they are invisible on
+    # the page and would sit between a number and its unit in the index.
+    text = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b]", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def _pdftotext_pages(path: Path) -> list[str] | None:
+    """Poppler's page text, which lays Arabic digits out the way they are printed.
+
+    Checked against the rendered pages: poppler returns "30 كجم" where pypdf returns
+    "03كجم" and PyMuPDF returns "2 كجم".
+    """
+    try:
+        result = subprocess.run(
+            ["pdftotext", "-layout", str(path), "-"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    pages = result.stdout.split("\f")
+    return pages[:-1] if pages and not pages[-1].strip() else pages
+
+
+def _pdf_pages(path: Path) -> Iterator[str]:
+    """Page text in reading order, from the extractor that keeps the digits intact."""
+    poppler = _pdftotext_pages(path)
+    if poppler:
+        yield from poppler
+        return
+    try:
+        import pymupdf
+    except ImportError:  # pragma: no cover - depends on the installed wheels
+        reader = PdfReader(str(path))
+        for page in reader.pages:
+            yield page.extract_text() or ""
+        return
+    with pymupdf.open(str(path)) as document:
+        for page in document:
+            yield page.get_text("text")
+
+
 def pdf_chunks(path: Path) -> Iterator[Chunk]:
-    reader = PdfReader(str(path))
-    for page_index, page in enumerate(reader.pages, start=1):
-        raw = (page.extract_text() or "").strip()
+    for page_index, raw_page in enumerate(_pdf_pages(path), start=1):
+        raw = _clean_pdf_text(raw_page)
         if not raw:
             continue
         for part_index, part in enumerate(split_long_text(raw), start=1):

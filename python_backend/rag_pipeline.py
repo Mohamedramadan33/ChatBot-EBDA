@@ -37,7 +37,8 @@ from .axis_intent import detect_axes, expand_with_file_words
 from .evidence_gate import HARD_COVERAGE_FLOOR, TOPICLESS_COVERAGE_FLOOR
 from .evidence_gate import check as check_evidence_gate
 from .chunk_store import ChunkStore
-from .chunking import Chunk, chunks_for_directory, chunks_for_file
+from .axis_intent import AXIS_INTENT_TERMS, detect_axes
+from .chunking import GENERAL_AXIS, Chunk, axis_label, chunks_for_directory, chunks_for_file
 from .config import settings
 
 logger = logging.getLogger("agripulse")
@@ -238,6 +239,63 @@ class AgronomyRAGPipeline:
             kept.append(crop)
         return kept
 
+    def _fill_document_crops(self, chunks: list[Any]) -> list[Any]:
+        """Give a document's chunks the crop and the subject the document is about.
+
+        A guide's chunks carry no crop of their own, so a question naming a crop would
+        filter every one of them out; and a page labelled "general" leaves a subject
+        question with a crop but no record on the subject, and the answer comes back empty.
+        """
+        by_source: dict[str, list[Any]] = {}
+        for chunk in chunks:
+            if chunk.metadata.get("crop"):
+                continue
+            by_source.setdefault(str(chunk.metadata.get("source", "")), []).append(chunk)
+        for _source, group in by_source.items():
+            crop = self._document_crop("\n".join(chunk.text for chunk in group))
+            if crop:
+                for chunk in group:
+                    chunk.metadata["crop"] = crop
+            for chunk in group:
+                if chunk.metadata.get("axis") in ("", None, GENERAL_AXIS.id):
+                    axis = self._dominant_axis(chunk.text)
+                    if axis:
+                        chunk.metadata["axis"] = axis
+                        chunk.metadata["axis_label"] = axis_label(axis)
+        return chunks
+
+    def _dominant_axis(self, text: str) -> str:
+        """The subject a chunk talks about most, by how often each axis's words appear."""
+        lowered = text or ""
+        best_axis = ""
+        best_hits = 0
+        for axis, terms in AXIS_INTENT_TERMS.items():
+            hits = sum(lowered.count(term) for term in terms)
+            if hits > best_hits:
+                best_axis, best_hits = axis, hits
+        return best_axis if best_hits >= 2 else ""
+
+    def _document_crop(self, text: str) -> str:
+        """The crop a document is mostly about, by how often its name appears."""
+        tokens = [
+            strip_definite_article(token) for token in tokenize(text, drop_stopwords=False)
+        ]
+        if not tokens:
+            return ""
+        index: dict[str, list[tuple[int, str, list[str]]]] = {}
+        for crop, crop_tokens in self._crop_tokens:
+            if crop_tokens:
+                index.setdefault(crop_tokens[0], []).append((len(crop_tokens), crop, crop_tokens))
+        counts: dict[str, int] = {}
+        for position, token in enumerate(tokens):
+            for span, crop, crop_tokens in index.get(token, ()):
+                if tokens[position : position + span] == crop_tokens:
+                    counts[crop] = counts.get(crop, 0) + 1
+        if not counts:
+            return ""
+        crop, hits = max(counts.items(), key=lambda item: item[1])
+        return crop if hits >= 3 else ""
+
     def ingest_directory(self, data_dir: str | None = None, rebuild_vectors: bool = True) -> dict[str, Any]:
         folder = Path(data_dir or settings.data_dir)
         if not folder.exists():
@@ -247,7 +305,7 @@ class AgronomyRAGPipeline:
                 "collection_count": self.collection_count,
                 "missing_data_dir": str(folder),
             }
-        chunks = list(chunks_for_directory(folder))
+        chunks = self._fill_document_crops(list(chunks_for_directory(folder)))
         files = sorted({chunk.metadata.get("source", "") for chunk in chunks})
         stored = self.store.replace_all(chunks)
         self.refresh_index()
@@ -261,7 +319,7 @@ class AgronomyRAGPipeline:
         }
 
     def ingest_file(self, path: Path) -> int:
-        chunks = list(chunks_for_file(Path(path)))
+        chunks = self._fill_document_crops(list(chunks_for_file(Path(path))))
         if not chunks:
             return 0
         # Replace every chunk that came from this source, then insert the new ones.
@@ -577,8 +635,27 @@ class AgronomyRAGPipeline:
                     item[key] = metadata[key]
             fused[item["id"]] = item
 
+        unit_terms = (
+            "للفدان", "للقيراط", "للمتر", "للنبات", "للشتلة", "للدونم", "للهكتار",
+            "متر مكعب", "م3", "كجم", "كيلو", "جرام", "جم/", "لتر", "سم3", "سم/",
+        )
+        asks_quantity = any(
+            term in query for term in ("كمية", "كميات", "كم ", "كام", "معدل", "جرعة", "احتياج", "ميعاد")
+        )
+        cost_terms = ("جنيه", "ج.م", "تكلفة", "تكاليف", "سعر", "أسعار", "دراسة الجدوى", "اقتصاد")
+        query_wants_cost = any(term in query for term in cost_terms)
+
         for item in fused.values():
             item["score"] *= DOC_KIND_WEIGHTS.get(item.get("doc_kind", ""), 1.0)
+            text = item.get("text", "")
+            if not query_wants_cost:
+                cost_hits = sum(text.count(term) for term in cost_terms)
+                if cost_hits:
+                    item["score"] /= 1.0 + 0.2 * cost_hits
+            if asks_quantity:
+                unit_hits = sum(text.count(term) for term in unit_terms)
+                if unit_hits:
+                    item["score"] += 0.01 * min(unit_hits, 4)
             if intended_crops and item.get("crop") in intended_crops:
                 item["score"] += CROP_INTENT_BONUS
                 item["crop_intent"] = True
@@ -597,9 +674,21 @@ class AgronomyRAGPipeline:
             same_crop = [item for item in results if item.get("crop") in intended_crops]
             if same_crop:
                 results = same_crop
-                if intended_axes and not any(item.get("axis") in intended_axes for item in results):
-                    # The crop exists but has no record on the axis asked about.
-                    return []
+
+        if intended_axes:
+            # The sources shown should be about the subject the question asked about, but a
+            # page whose axis was read slightly wrong must not take the answer's numbers
+            # with it: the best same-crop chunks fill any gap under two results.
+            on_axis = [item for item in results if item.get("axis") in intended_axes]
+            if on_axis:
+                if len(on_axis) < 2:
+                    rest = sorted(
+                        (item for item in results if item not in on_axis),
+                        key=lambda item: item["score"],
+                        reverse=True,
+                    )
+                    on_axis = on_axis + rest[: 2 - len(on_axis)]
+                results = on_axis
 
         results.sort(key=lambda item: item["score"], reverse=True)
         return results[:top_k]

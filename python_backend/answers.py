@@ -15,6 +15,7 @@ The closing line is one function, so turning it on for every answer is one const
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 from . import i18n
@@ -125,6 +126,101 @@ def build_sources_block(hits: list[dict[str, Any]], language: str = "ar") -> str
     return f"\n\n{header}\n{numbered}"
 
 
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_MONTHS = (
+    "يناير", "فبراير", "مارس", "أبريل", "ابريل", "مايو", "يونيو", "يوليو", "أغسطس", "اغسطس",
+    "سبتمبر", "أكتوبر", "اكتوبر", "نوفمبر", "ديسمبر",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december",
+)
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+_YT_RE = re.compile(
+    r"https?://(?:www\.)?(?:youtube\.com/(?:watch\?[^\s]*?v=|shorts/|embed/|live/|v/)|youtu\.be/)"
+    r"([A-Za-z0-9_-]{11})"
+)
+_YT_TITLES: dict[str, str] = {}
+
+
+def _youtube_title(video_id: str) -> str:
+    """The video title from YouTube's oEmbed endpoint, or empty when it does not answer."""
+    if video_id in _YT_TITLES:
+        return _YT_TITLES[video_id]
+    title = ""
+    try:
+        import httpx
+
+        response = httpx.get(
+            "https://www.youtube.com/oembed",
+            params={"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"},
+            timeout=4.0,
+        )
+        if response.status_code == 200:
+            title = str(response.json().get("title") or "").strip()
+    except Exception:  # noqa: BLE001 - a missing title must not break the answer
+        title = ""
+    _YT_TITLES[video_id] = title
+    return title
+
+
+def youtube_cards(text: str) -> str:
+    """Turn every YouTube link into a preview card: thumbnail, title, then the link."""
+    if not text or "youtu" not in text:
+        return text
+    seen: set[str] = set()
+
+    def replace(match: "re.Match[str]") -> str:
+        video_id = match.group(1)
+        if video_id in seen or f"img.youtube.com/vi/{video_id}" in text:
+            return match.group(0) if video_id in seen else ""
+        seen.add(video_id)
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        title = _youtube_title(video_id)
+        heading = f"**{title}**" if title else "**فيديو يوتيوب**"
+        return (
+            f"\n\n[![{title or 'YouTube'}](https://img.youtube.com/vi/{video_id}/hqdefault.jpg)]"
+            f"({url})\n\n{heading}\n{url}\n"
+        )
+
+    return _YT_RE.sub(replace, text).strip()
+
+
+def _numbers_in(text: str) -> list[str]:
+    plain = (text or "").translate(_ARABIC_DIGITS).replace(",", "").replace("٬", "")
+    return _NUMBER_RE.findall(plain)
+
+
+def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: str = "ar") -> str:
+    """Drop any line whose numbers are not in the retrieved text.
+
+    A rate carried over from general knowledge, or a range written with the wrong basis, is
+    the one kind of answer a farmer can act on and lose a crop by. The prompt forbids it;
+    this is the check that makes it true.
+    """
+    corpus = " ".join(str(hit.get("text", "")) for hit in hits).translate(_ARABIC_DIGITS)
+    corpus = corpus.replace(",", "").replace("٬", "")
+    corpus_numbers = set(_numbers_in(corpus))
+    corpus_plain = corpus.lower()
+    kept: list[str] = []
+    dropped = 0
+    for line in (answer or "").splitlines():
+        numbers = [number for number in _numbers_in(line) if number not in corpus_numbers]
+        months = [month for month in _MONTHS if month in line.lower() and month not in corpus_plain]
+        if numbers or months:
+            dropped += 1
+            continue
+        kept.append(line)
+    if not dropped:
+        return answer
+    body = "\n".join(kept).strip()
+    note = {
+        "ar": "الأرقام اللي الملفات مش مغطياها اتشالت، والنقطة دي محتاجة مهندس من الجمعية.",
+        "en": "Figures the files do not cover were removed; this point needs an association engineer.",
+        "de": "Zahlen, die die Dateien nicht abdecken, wurden entfernt; dieser Punkt braucht einen Berater des Verbands.",
+    }.get(language, "Figures the files do not cover were removed.")
+    return f"{body}\n\n{note}" if body else note
+
+
 def finalize_answer(
     raw_answer: str,
     hits: list[dict[str, Any]],
@@ -140,6 +236,10 @@ def finalize_answer(
     answer = (raw_answer or "").strip()
     lang = language if language in i18n.SUPPORTED else i18n.detect_language(raw_answer)
     has_evidence = bool(hits)
+    # The check runs whether or not the files answered: an answer written from general
+    # knowledge has no source for any figure either.
+    answer = strip_unsourced_numbers(answer, hits, language=lang)
+    answer = youtube_cards(answer)
 
     if not has_evidence:
         if not answer:
