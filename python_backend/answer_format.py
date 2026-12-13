@@ -23,7 +23,7 @@ EMOJI_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("💧", ("ري", "ماء", "مياه", "رطوبة", "irrig", "water", "moist", "bewässer", "wasser", "feucht")),
     ("🐛", ("آف", "حشر", "مرض", "أمراض", "مكافح", "فطر", "pest", "disease", "insect", "fung",
             "schädl", "krankheit", "pilz", "befall")),
-    ("✂️", ("حصاد", "قطف", "جمع المحصول", "harvest", "ernte", "pflück", "schnitt")),
+    ("✂️", ("حصاد", "حصد", "قطف", "جمع المحصول", "harvest", "ernte", "pflück", "schnitt")),
     ("📦", ("تخزين", "مخزن", "تبريد", "تعبئة", "تداول", "storage", "store", "lager", "kühl",
             "verpack", "transport")),
     ("💰", ("اقتصاد", "تكلفة", "سعر", "ربح", "تسويق", "cost", "price", "econom", "profit",
@@ -40,19 +40,27 @@ _EMOJI_RE = re.compile(
 )
 _LEAD_EMOJI = re.compile(r"^[\s\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]*")
 _MD_BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
-_BULLET = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
+_BULLET = re.compile(r"^\s*(?:[-*•·▪◦‣–—]|\d+[.)])\s*")
 _HTML = re.compile(r"<[^>]+>")
 _SENTENCE = re.compile(r"(?<=[.!?؟।])\s+|(?<=[؛])\s+")
 _HEADING = re.compile(r"^\s*(?:\*\*|__)?\s*([^:\n]{2,60}?)\s*(?:\*\*|__)?\s*:\s*$")
 
 
 def pick_emoji(line: str) -> str:
-    """The emoji that fits this point, from the words it uses."""
+    """The emoji that fits this point: the subject it opens with, or a warning anywhere."""
     low = (line or "").lower()
+    best: tuple[int, str] | None = None
     for emoji, words in EMOJI_RULES:
-        if any(word in low for word in words):
-            return emoji
-    return DEFAULT_EMOJI
+        if emoji == "⚠️":
+            continue
+        for word in words:
+            at = low.find(word)
+            if at >= 0 and (best is None or at < best[0]):
+                best = (at, emoji)
+    warning = any(word in low for word in dict(EMOJI_RULES)["⚠️"])
+    if warning and (best is None or best[0] > 0):
+        return "⚠️"
+    return best[1] if best else DEFAULT_EMOJI
 
 
 def _strip_lead_emoji(line: str) -> str:
@@ -138,6 +146,7 @@ def format_answer(text: str, language: str = "ar") -> str:
             continue
         # A heading: a short line that is only a title, in bold or with a colon, and the
         # model writes both "**Title:**" and "Title:".
+        bulleted = bool(_BULLET.match(line))
         cleaned = _BULLET.sub("", line).strip()
         plain = _strip_lead_emoji(cleaned.strip("*").strip())
         if plain.endswith(":") and 2 < len(plain) <= 62:
@@ -145,6 +154,12 @@ def format_answer(text: str, language: str = "ar") -> str:
             heading = plain.rstrip(":").strip()
             continue
         if cleaned.startswith("**") and cleaned.endswith("**") and 3 < len(cleaned) <= 70:
+            flush()
+            heading = plain
+            continue
+        # A bulleted short line with no sentence ending is a section label the model wrote
+        # as a bullet: "▪ التخزين في مكان مظلم وجاف".
+        if bulleted and len(plain) <= 60 and not plain.endswith((".", "!", "?", "؟", "،")):
             flush()
             heading = plain
             continue
