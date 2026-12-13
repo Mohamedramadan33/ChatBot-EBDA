@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from fastapi.responses import PlainTextResponse
 
 from .config import settings
+from .i18n import label_title, t
 from .persona import format_message_for_channel, shorten_choice_title
 
 SIGNATURE_HEADER = "x-hub-signature-256"
@@ -141,10 +142,11 @@ async def dispatch_whatsapp_reply(
     recipient_phone: str,
     reply_text: str,
     choices: list[str] | None = None,
+    language: str = "ar",
 ) -> dict[str, Any]:
     """Send outbound WhatsApp message via Meta Graph API using native Reply Buttons / Interactive List."""
     valid_choices = [c for c in (choices or []) if c][:10]
-    clean_body = format_message_for_channel(reply_text, "whatsapp", bool(valid_choices))
+    clean_body = format_message_for_channel(reply_text, "whatsapp", bool(valid_choices), language=language)
 
     if not valid_choices:
         outbound_body: dict[str, Any] = {
@@ -169,7 +171,7 @@ async def dispatch_whatsapp_reply(
                             "type": "reply",
                             "reply": {
                                 "id": label[:256],
-                                "title": shorten_choice_title(label, 20),
+                                "title": shorten_choice_title(label_title(label, language), 20),
                             },
                         }
                         for label in valid_choices
@@ -187,17 +189,19 @@ async def dispatch_whatsapp_reply(
                 "type": "list",
                 "body": {"text": clean_body},
                 "action": {
-                    "button": "اختر من القائمة",
+                    "button": t("list_button", language),
                     "sections": [
                         {
-                            "title": "خدمات الجمعية (EBDA)",
+                            "title": t("list_section", language),
                             "rows": [
                                 {
                                     "id": label[:200],
-                                    "title": shorten_choice_title(label, 24),
+                                    "title": shorten_choice_title(label_title(label, language), 24),
                                     **(
-                                        {"description": label[:72]}
-                                        if shorten_choice_title(label, 24) != label or len(label) > 24
+                                        {"description": label_title(label, language)[:72]}
+                                        if shorten_choice_title(label_title(label, language), 24)
+                                        != label_title(label, language)
+                                        or len(label_title(label, language)) > 24
                                         else {}
                                     ),
                                 }
@@ -285,16 +289,17 @@ async def dispatch_messenger_reply(
     recipient_psid: str,
     reply_text: str,
     choices: list[str] | None = None,
+    language: str = "ar",
 ) -> dict[str, Any]:
     """Send outbound Facebook Messenger reply via Graph API Send endpoint (plain Arabic + Quick Replies)."""
-    clean_text = format_message_for_channel(reply_text, "messenger", bool(choices))
+    clean_text = format_message_for_channel(reply_text, "messenger", bool(choices), language=language)
     valid_choices = [c for c in (choices or []) if c][:13]
     msg_obj: dict[str, Any] = {"text": clean_text}
     if valid_choices:
         msg_obj["quick_replies"] = [
             {
                 "content_type": "text",
-                "title": shorten_choice_title(label, 20),
+                "title": shorten_choice_title(label_title(label, language), 20),
                 "payload": label[:1000],
             }
             for label in valid_choices

@@ -65,18 +65,37 @@ def shorten_choice_title(raw_label: str, max_len: int = 20) -> str:
         return piece[:last_space].rstrip("،,:.-؟?") + "…"
     return src[:budget].strip() + "…"
 
+_ENGLISH_GLOSS = re.compile(r"(?<=[\u0600-\u06FF])\s*\(([A-Za-z][A-Za-z0-9\s/&.,-]{2,34})\)")
+# Names and acronyms are content, not glosses: "(BMZ)", "(bbw gGmbH)", "(SI/EoL)".
+_KEEP_IN_PARENS = re.compile(r"\b[A-Z]{2,}\b|gGmbH|EoL|DEMETER|Demeter")
+
+
+def _drop_english_glosses(text: str) -> str:
+    """Remove an English gloss after an Arabic word ("الزراعة الحيوية (Biodynamic)") in an
+    Arabic message. English or German replies, and names in parentheses, are left alone."""
+    arabic = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if arabic <= latin:
+        return text
+    return _ENGLISH_GLOSS.sub(
+        lambda match: match.group(0) if _KEEP_IN_PARENS.search(match.group(1)) else "", text
+    )
+
+
 def format_message_for_channel(
     raw_text: str,
     channel: str = "widget",
     has_interactive_choices: bool = False,
+    language: str = "ar",
 ) -> str:
+    from .i18n import t
     trimmed = (raw_text or "").strip()
     if not trimmed or trimmed == "تفضل بكتابة سؤالك":
         return trimmed
 
     if channel == "whatsapp":
         wa = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
-        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", wa)
+        wa = _drop_english_glosses(wa)
         wa = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"*\1*", wa, flags=re.MULTILINE)
         wa = re.sub(r"^[ \t]*[-*][ \t]+", "• ", wa, flags=re.MULTILINE)
         wa = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", wa)
@@ -91,7 +110,7 @@ def format_message_for_channel(
             if wa.count("*") % 2 == 1:
                 wa += "*"
             if has_interactive_choices:
-                wa += "\n\n_للمزيد من التفاصيل اختر من القائمة بالأسفل._"
+                wa += f"\n\n_{t('list_more', language)}_"
         return wa
 
     if channel == "messenger":
@@ -107,10 +126,18 @@ def format_message_for_channel(
         if len(fb) > 1920:
             head = fb[:1840]
             cut_idx = head.rfind("\n")
-            fb = (head[:cut_idx] if cut_idx > 200 else head).strip() + "\n\nاختر من الأزرار بالأسفل للمتابعة."
+            fb = (head[:cut_idx] if cut_idx > 200 else head).strip() + f"\n\n{t('buttons_more', language)}"
         return fb
 
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
+
+
+def _language_rule(reply_language: str) -> str:
+    if reply_language == "en":
+        return "[لغة الرد]: المزارع كتب بالإنجليزي، فاكتب الرد كله بالإنجليزي (English) مع الالتزام بنفس السجلات.\n\n"
+    if reply_language == "de":
+        return "[لغة الرد]: المزارع كتب بالألماني، فاكتب الرد كله بالألماني (Deutsch) مع الالتزام بنفس السجلات.\n\n"
+    return "[لغة الرد]: بالعربية وبالعامية المصرية البسيطة.\n\n"
 
 
 def build_rag_augmented_prompt(
@@ -118,6 +145,7 @@ def build_rag_augmented_prompt(
     retrieved_chunks: list[dict[str, Any]],
     farm_context: dict[str, Any],
     channel: str = "widget",
+    reply_language: str = "ar",
 ) -> str:
     context_lines = []
     for key, label in [
@@ -156,9 +184,12 @@ def build_rag_augmented_prompt(
     else:
         rag_block = "لا يوجد أي سجل مطابق في ملفات الجمعية لهذا السؤال."
         grounding_rule = (
-            "مفيش سجلات مسترجعة للسؤال ده. ابدأ إجابتك بجملة صريحة إن السؤال مش مغطي في ملفات الجمعية، "
-            "ولو عندك نصيحة عامة قولها وقبلها إنها إجابة عامة ومش من الملفات، وبدون أي أرقام أو معدلات أو مواعيد من عندك. "
-            "والأفضل إنك تسأل المزارع عن المحصول والمحافظة والمحور اللي يهمه لو مش واضحين."
+            "مفيش سجلات مسترجعة للسؤال ده. النظام هيضيف لوحده قبل ردك جملة إن السؤال مش مغطي في ملفات الجمعية "
+            "وإن اللي بعدها إجابة عامة، فما تكررش الجملة دي ولا تكتب إن الملفات مش فيها السؤال. "
+            "لو السؤال زراعي: اكتب نصيحة عامة قصيرة بدون أي أرقام أو معدلات أو مواعيد من عندك. "
+            "لو السؤال مش زراعي خالص (أسعار عملة، أخبار، إلخ): قول في جملة واحدة إنك مستشار زراعي "
+            "وتقدر تساعده في أسئلة الزراعة العضوية والحيوية بس، من غير نصيحة. "
+            "واسأل المزارع عن المحصول أو المشكلة لو مش واضحين، مرة واحدة بس."
         )
 
     if channel == "whatsapp":
@@ -175,7 +206,8 @@ def build_rag_augmented_prompt(
         f"[السجلات المسترجعة من ملفات الجمعية]:\n{rag_block}\n\n"
         f"[قاعدة الإسناد]:\n{grounding_rule}\n\n"
         f"[سؤال المستخدم]:\n{user_query.strip()}\n\n"
-        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
+        f"{_language_rule(reply_language)}"
+        "أجب مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه فقط "
         "(وإذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد)، "
         "بدون مقدمات ترحيبية وبدون أي كيماويات وبدون قائمة مصادر من عندك."
     )

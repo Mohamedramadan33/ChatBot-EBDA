@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .i18n import t
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS registrations (
@@ -35,17 +36,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_registrations_session ON registrations(ses
 
 STEPS = ("full_name", "phone", "governorate", "land_area_feddan", "current_crops", "confirm")
 
-PROMPTS = {
-    "full_name": "تسجيل الجمعية. اكتب اسمك الثلاثي.",
-    "phone": "اكتب رقم الموبايل اللي بنتواصل بيه (11 رقم يبدأ بـ 01).",
-    "governorate": "اكتب المحافظة.",
-    "land_area_feddan": "مساحة الأرض بالفدان (اكتب رقم، مثلاً 5 أو 2.5).",
-    "current_crops": "اكتب المحاصيل اللي بتزرعها دلوقتي.",
-    "confirm": "راجع بياناتك. اكتب «تأكيد» للحفظ، أو «إلغاء» للخروج.",
-}
+def _prompt(step: str, language: str = "ar") -> str:
+    return t(f"reg_{step}", language)
 
-CANCEL_WORDS = {"الغاء", "إلغاء", "cancel", "الغاء التسجيل"}
-CONFIRM_WORDS = {"تاكيد", "تأكيد", "confirm", "تم", "موافق"}
+
+# Kept for callers that read the Arabic prompts directly.
+PROMPTS = {step: _prompt(step) for step in STEPS if step != "confirm"}
+
+CANCEL_WORDS = {"الغاء", "إلغاء", "cancel", "الغاء التسجيل", "abbrechen", "stop"}
+CONFIRM_WORDS = {"تاكيد", "تأكيد", "confirm", "تم", "موافق", "yes", "ok", "bestätigen", "bestaetigen", "ja"}
 
 _EGYPT_PHONE = re.compile(r"^(?:\+?20|0)?1[0125]\d{8}$")
 
@@ -88,13 +87,13 @@ class RegistrationStore:
             ).fetchone()
         return dict(row) if row else None
 
-    def start(self, session_id: str, channel: str, external_user_id: str) -> dict[str, Any]:
+    def start(self, session_id: str, channel: str, external_user_id: str, language: str = "ar") -> dict[str, Any]:
         existing = self.active_draft(session_id)
         if existing:
             step = self._next_step(existing)
             if step == "confirm":
-                return {"reply": self._summary(existing), "done": False, "step": "confirm"}
-            return {"reply": PROMPTS[step], "done": False, "step": step}
+                return {"reply": self._summary(existing, language), "done": False, "step": "confirm"}
+            return {"reply": _prompt(step, language), "done": False, "step": step}
         now = _now()
         draft_id = f"draft_{session_id}"
         with self._connect() as conn:
@@ -106,7 +105,7 @@ class RegistrationStore:
                 """,
                 (draft_id, session_id, channel, external_user_id, now, now),
             )
-        return {"reply": PROMPTS["full_name"], "done": False}
+        return {"reply": _prompt("full_name", language), "done": False}
 
     def _next_step(self, record: dict[str, Any]) -> str:
         for step in STEPS:
@@ -120,27 +119,27 @@ class RegistrationStore:
                 return step
         return "confirm"
 
-    def _summary(self, record: dict[str, Any]) -> str:
-        return (
-            "بيانات التسجيل:\n"
-            f"• الاسم: {record.get('full_name', '')}\n"
-            f"• الموبايل: {record.get('phone', '')}\n"
-            f"• المحافظة: {record.get('governorate', '')}\n"
-            f"• المساحة: {record.get('land_area_feddan', '')} فدان\n"
-            f"• المحاصيل: {record.get('current_crops', '')}\n\n"
-            "اكتب «تأكيد» للحفظ، أو «إلغاء» للخروج."
+    def _summary(self, record: dict[str, Any], language: str = "ar") -> str:
+        return t(
+            "reg_summary",
+            language,
+            full_name=record.get("full_name", ""),
+            phone=record.get("phone", ""),
+            governorate=record.get("governorate", ""),
+            land_area_feddan=record.get("land_area_feddan", ""),
+            current_crops=record.get("current_crops", ""),
         )
 
-    def step(self, session_id: str, text: str) -> dict[str, Any]:
+    def step(self, session_id: str, text: str, language: str = "ar") -> dict[str, Any]:
         draft = self.active_draft(session_id)
         if not draft:
-            return self.start(session_id, channel="", external_user_id="")
+            return self.start(session_id, channel="", external_user_id="", language=language)
         normalized = (text or "").strip()
         lowered = normalized.lower().replace("أ", "ا").replace("إ", "ا")
 
         if lowered in CANCEL_WORDS:
             self.cancel(session_id)
-            return {"reply": "تمام، لغيت التسجيل. تحب تسأل عن أي حاجة تانية؟", "done": True, "cancelled": True}
+            return {"reply": t("reg_cancelled", language), "done": True, "cancelled": True}
 
         current_step = self._next_step(draft)
 
@@ -148,30 +147,30 @@ class RegistrationStore:
             if lowered in CONFIRM_WORDS:
                 record = self.confirm(session_id)
                 return {
-                    "reply": (
-                        f"تم حفظ التسجيل برقم {record['registration_id']}.\n"
-                        "الجمعية هتتواصل معاك على الرقم اللي كتبته."
-                    ),
+                    "reply": t("reg_saved", language, registration_id=record["registration_id"]),
                     "done": True,
                     "registration": record,
                 }
-            return {"reply": self._summary(draft), "done": False}
+            return {"reply": self._summary(draft, language), "done": False}
 
         value: Any = normalized
         if current_step == "phone":
             phone = normalize_phone(normalized)
             if not phone:
-                return {"reply": "الرقم مش واضح. اكتبه 11 رقم يبدأ بـ 01.", "done": False}
+                return {"reply": t("reg_bad_phone", language), "done": False}
             value = phone
         elif current_step == "land_area_feddan":
             try:
-                value = float(normalized.replace("فدان", "").replace("،", "").strip())
+                cleaned_area = re.sub(r"(?i)فدان|feddan|،", "", normalized).strip()
+                if language == "de":
+                    cleaned_area = cleaned_area.replace(",", ".")
+                value = float(cleaned_area)
             except ValueError:
-                return {"reply": "اكتب المساحة رقم بالفدان، مثلاً 5 أو 2.5.", "done": False}
+                return {"reply": t("reg_bad_area", language), "done": False}
             if value <= 0 or value > 10000:
-                return {"reply": "المساحة مش منطقية. اكتبها بالفدان بالرقم.", "done": False}
+                return {"reply": t("reg_implausible_area", language), "done": False}
         elif current_step == "full_name" and len(normalized) < 3:
-            return {"reply": "اكتب الاسم بالكامل.", "done": False}
+            return {"reply": t("reg_bad_name", language), "done": False}
 
         with self._connect() as conn:
             conn.execute(
@@ -181,8 +180,8 @@ class RegistrationStore:
         updated = self.active_draft(session_id) or draft
         next_step = self._next_step(updated)
         if next_step == "confirm":
-            return {"reply": self._summary(updated), "done": False, "step": "confirm"}
-        return {"reply": PROMPTS[next_step], "done": False, "step": next_step}
+            return {"reply": self._summary(updated, language), "done": False, "step": "confirm"}
+        return {"reply": _prompt(next_step, language), "done": False, "step": next_step}
 
     def confirm(self, session_id: str) -> dict[str, Any]:
         with self._connect() as conn:

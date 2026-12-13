@@ -543,6 +543,47 @@ class AgronomyRAGPipeline:
         results.sort(key=lambda item: item["score"], reverse=True)
         return results[:top_k]
 
+    def association_overview(self, limit: int = 3) -> list[dict[str, Any]]:
+        """The association's own description of itself, for "what is EBDA / how do I join".
+
+        Questions about the association carry no crop or agronomic subject, so the evidence
+        gate declines them. The overview passages and one introduction video are returned
+        here directly, in the same shape as retrieve(), so they are cited like any answer.
+        """
+        overview = [
+            chunk for chunk in self.chunks
+            if chunk.get("doc_kind") in ("guide", "record")
+            and "الجمعية المصرية للزراعة الحيوية" in (chunk.get("section") or "")
+        ]
+        videos = [
+            chunk for chunk in self.chunks
+            if chunk.get("doc_kind") == "video" and "تعريفي بالجمعية" in (chunk.get("section") or "")
+        ]
+        picked = overview[: max(limit - 1, 1)] + videos[:1]
+        items: list[dict[str, Any]] = []
+        for rank, chunk in enumerate(picked, start=1):
+            item = {
+                "id": chunk["chunk_id"],
+                "text": chunk["text"],
+                "source": chunk["source"],
+                "doc_kind": chunk["doc_kind"],
+                "crop": chunk["crop"],
+                "axis": chunk["axis"],
+                "axis_label": chunk["axis_label"],
+                "section": chunk["section"],
+                "format": chunk["metadata"].get("format", ""),
+                "source_type": chunk["metadata"].get("source_type", "local_file"),
+                "lexical_score": 0.0,
+                "similarity": None,
+                "score": round(1.0 / rank, 6),
+                "retrievers": ["association_overview"],
+            }
+            for key in ("video_url", "video_title", "video_topic", "video_duration"):
+                if key in chunk["metadata"]:
+                    item[key] = chunk["metadata"][key]
+            items.append(item)
+        return items
+
     # ------------------------------------------------------------------ diagnostics
 
     def status(self) -> dict[str, Any]:

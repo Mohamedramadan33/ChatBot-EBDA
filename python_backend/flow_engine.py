@@ -242,6 +242,7 @@ def is_pure_greeting(norm: str) -> bool:
     return norm in {
         "السلام عليكم", "سلام عليكم", "وعليكم السلام", "اهلا", "اهلا بيك", "اهلا وسهلا",
         "مرحبا", "صباح الخير", "مساء الخير", "ازيك", "هاي", "hello", "hi",
+        "hey", "good morning", "hallo", "guten tag", "guten morgen", "servus",
     }
 
 
@@ -403,7 +404,12 @@ def evaluate_flow_turn(
         return instant(LANGUAGE_SELECTION_PROMPT, LANGUAGE_OPTIONS, {"mode": "select_language", "language": flow.get("language")})
 
     lang_choice = detect_selected_language(raw)
-    if lang_choice and (flow.get("mode") == "select_language" or (not flow.get("language") and not has_prior_messages)):
+    picked_language_button = raw.strip() in LANGUAGE_OPTIONS
+    if lang_choice and (
+        picked_language_button
+        or flow.get("mode") == "select_language"
+        or (not flow.get("language") and not has_prior_messages)
+    ):
         welcomes = {
             "en": "Welcome to the **Egyptian BioDynamic Association (EBDA)** & **Economy of Love (EoL)**! 🌿\n\nPlease choose a service below or send a plant photo / question:",
             "de": "Herzlich willkommen bei der **Egyptian BioDynamic Association (EBDA)** & **Economy of Love (EoL)**! 🌿\n\nBitte wählen Sie einen Dienst aus oder senden Sie ein Pflanzenfoto:",

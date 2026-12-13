@@ -22,8 +22,9 @@ AXIS_INTENT_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "irrigation": (
         "ري", "الري", "سقاية", "سقايه", "بيتسقى", "بتتسقى", "مياه", "مية", "ماية", "مايه",
-        "ملوحة", "تنقيط", "رش", "بترش", "برش", "احتياجات مائية", "كمية الماية", "السقي",
+        "ملوحة", "تنقيط", "احتياجات مائية", "كمية الماية", "السقي",
         "ريه", "تروى", "بتروى", "الغمر", "المحاياة", "محاياه",
+        "اروي", "أروي", "نروي", "بروي", "يروى", "اسقي", "أسقي", "نسقي", "بسقي", "يسقى", "بنسقي",
     ),
     "fertilization": (
         "تسميد", "سماد", "أسمدة", "اسمدة", "كمبوست", "فيرمي", "شاي الكمبوست", "تغذية",
@@ -35,6 +36,12 @@ AXIS_INTENT_TERMS: dict[str, tuple[str, ...]] = {
         "حشائش", "حشرة", "حشرات", "ديدان", "فطري", "بياض", "تربس", "ذبابة",
         "تعفن", "أعفان", "اعفان", "وقاية", "بتصيبه", "يصيبها", "نكافحها", "كافح",
         "مبيد", "رش", "إصابة", "اصابة", "منّة", "المن",
+        # Spraying is pest control, not irrigation: "بترش بإيه" asks what to spray.
+        "بترش", "برش", "بيترش", "يترش", "نرش", "ارش", "أرش", "بارش", "رشه", "رشها",
+        "ارشه", "أرشه", "ارشها", "أرشها", "نرشها", "بترشها", "برشها", "الرش",
+        # Aphids: "المن" written with a preposition, or "من" after has/on ("عندها من").
+        "للمن", "بالمن", "حشرة المن", "عندها من", "عنده من", "عليها من", "عليه من",
+        "فيها من", "فيه من", "جالها من", "جاله من",
     ),
     "harvest": (
         "حصاد", "بيتحصد", "بتتحصد", "موعد الحصاد", "مواعيد الحصاد", "جمع المحصول",
@@ -97,7 +104,13 @@ def detect_axes(text: str) -> list[str]:
         for index, token in enumerate(tokens):
             if index in consumed:
                 continue
-            if token == term or strip_definite_article(token) == strip_definite_article(term):
+            # A conjunction glued to the word ("وبتتسمد", "وبيتحصد") still names the axis.
+            bare_token = token[1:] if token.startswith("و") and len(token) > 3 else token
+            if (
+                token == term
+                or bare_token == term
+                or strip_definite_article(token) == strip_definite_article(term)
+            ):
                 consumed.add(index)
                 hits[axis] = hits.get(axis, 0) + 1
                 break
