@@ -88,6 +88,8 @@ _FILE_TALK_SWAPS = (
     (re.compile(r"المستندات", re.IGNORECASE), "المعلومات"),
     (re.compile(r"مستندات", re.IGNORECASE), "معلومات"),
     (re.compile(r"الوثائق", re.IGNORECASE), "المعلومات"),
+    (re.compile(r"السجلات", re.IGNORECASE), "المعلومات"),
+    (re.compile(r"سجلات", re.IGNORECASE), "معلومات"),
     (re.compile(r"the association'?s files", re.IGNORECASE), "the association's guidance"),
     (re.compile(r"\bfiles\b", re.IGNORECASE), "records"),
     (re.compile(r"\bdocuments\b", re.IGNORECASE), "records"),
