@@ -155,3 +155,17 @@ def test_buttons_keep_arabic_ids_and_get_translated_titles():
     buttons = preview["graph_payload"]["interactive"]["action"]["buttons"]
     assert buttons[0]["reply"]["id"] == "القائمة الرئيسية"
     assert buttons[0]["reply"]["title"] == "Main menu"
+
+
+def test_video_topics_are_not_crops():
+    """The video catalogue files videos under "الري" or "التربة"; those are subjects, and a
+    question mentioning irrigation must not be scoped to a "crop" called الري."""
+    from python_backend.rag_pipeline import NON_CROP_TOPICS
+    from python_backend.text_normalize import strip_definite_article
+
+    for topic in ("الري", "التربة", "المكافحة الحيوية"):
+        assert strip_definite_article(topic) in NON_CROP_TOPICS
+
+
+def test_salinity_words_name_an_axis():
+    assert detect_axes("التربة المالحة أعالجها إزاي؟")

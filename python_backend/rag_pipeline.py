@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover - depends on what is installed
             return cls
 
 from .agronomy_axes import GENERAL_AXIS, axis_label
-from .axis_intent import detect_axes
+from .axis_intent import detect_axes, expand_with_file_words
 from .evidence_gate import HARD_COVERAGE_FLOOR, TOPICLESS_COVERAGE_FLOOR
 from .evidence_gate import check as check_evidence_gate
 from .chunk_store import ChunkStore
@@ -96,6 +96,17 @@ class GeminiGenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             for embedding in response.embeddings or []:
                 embeddings.append(list(embedding.values))
         return embeddings
+
+
+# Subjects that appear in a crop column but are not crops (compared without "ال").
+NON_CROP_TOPICS = frozenset(
+    strip_definite_article(topic)
+    for topic in (
+        "الري", "التربة", "الأسمدة والكمبوست", "الزراعة العضوية", "المكافحة الحيوية",
+        "الكربون والمناخ", "الثروة الحيوانية", "تعريفي بالجمعية", "حلقات تدريبية",
+        "شهادات الكربون", "الأجروفورست",
+    )
+)
 
 
 class AgronomyRAGPipeline:
@@ -173,9 +184,13 @@ class AgronomyRAGPipeline:
         # Farmers write "الفراولة" where the sheet says "فراولة", so compare without the
         # definite article. Several crops also appear under two spellings in the sheet
         # (كلانديولا / الكلانديولا), which then resolve to the same key.
+        # The video catalogue files some videos under a topic in its crop column (الري،
+        # التربة، المكافحة الحيوية ...). Those are subjects, not crops: treating "الري" as a
+        # crop scoped every irrigation question to three videos and returned nothing.
         self._crop_tokens = [
             (crop, [strip_definite_article(token) for token in tokenize(crop, drop_stopwords=False)])
             for crop in self.store.crops()
+            if strip_definite_article(crop.strip()) not in NON_CROP_TOPICS
         ]
 
     def detect_crops(self, query: str) -> list[str]:
@@ -389,6 +404,7 @@ class AgronomyRAGPipeline:
         )
         pool = max(top_k * 4, 20)
 
+        query = expand_with_file_words(query)
         coverage = self.lexical.query_coverage(query)
         detected_crops = self.detect_crops(query)
         gate = check_evidence_gate(query, coverage, crops=detected_crops)

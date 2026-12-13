@@ -26,6 +26,10 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+# Tried in order after GEMINI_MODEL when a call fails (retired model, 503, quota).
+GENERATION_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash")
+
+
 @dataclass(frozen=True)
 class Settings:
     # Engine & free-tier models

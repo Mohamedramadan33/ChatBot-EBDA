@@ -25,6 +25,8 @@ AXIS_INTENT_TERMS: dict[str, tuple[str, ...]] = {
         "ملوحة", "تنقيط", "احتياجات مائية", "كمية الماية", "السقي",
         "ريه", "تروى", "بتروى", "الغمر", "المحاياة", "محاياه",
         "اروي", "أروي", "نروي", "بروي", "يروى", "اسقي", "أسقي", "نسقي", "بسقي", "يسقى", "بنسقي",
+        # Salinity is handled in the irrigation section of the guide (leaching, gypsum).
+        "مالحة", "مالحه", "ملحية", "املاح", "أملاح", "الاملاح", "الأملاح", "قلوية", "قلويه", "ملوحه",
     ),
     "fertilization": (
         "تسميد", "سماد", "أسمدة", "اسمدة", "كمبوست", "فيرمي", "شاي الكمبوست", "تغذية",
@@ -117,3 +119,29 @@ def detect_axes(text: str) -> list[str]:
 
     ordered = sorted(hits.items(), key=lambda item: item[1], reverse=True)
     return [axis for axis, _ in ordered]
+
+
+# Everyday words next to the word the association's files use for the same thing. The
+# file word is appended to the question before retrieval, so "أرضي مالحة" also searches
+# for "ملوحة". Keys are compared after normalisation (ة -> ه, أ -> ا).
+DIALECT_TO_FILE_WORDS: dict[str, str] = {
+    "مالحه": "ملوحة",
+    "ملحيه": "ملوحة",
+    "املاح": "ملوحة",
+    "الاملاح": "ملوحة",
+    "ملوحه": "ملوحة",
+    "قلويه": "ملوحة قلوية",
+    "بترش": "رش مكافحة",
+    "ارشها": "رش مكافحة",
+}
+
+
+def expand_with_file_words(text: str) -> str:
+    """The question plus the files' own word for any everyday term it uses."""
+    extra = []
+    for token in tokenize(text or "", drop_stopwords=False):
+        bare = strip_definite_article(token)
+        word = DIALECT_TO_FILE_WORDS.get(token) or DIALECT_TO_FILE_WORDS.get(bare)
+        if word and word not in extra:
+            extra.append(word)
+    return f"{text} {' '.join(extra)}" if extra else text
