@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .admin_dashboard import aggregate, render_csv, render_dashboard
 from . import demo_data, organic_guard
 from .answers import (
+    for_speech,
     engineer_closing,
     engineer_phone,
     finalize_answer,
@@ -861,7 +862,8 @@ async def _run_advisor_turn_arabic(
         "route": "rag",
         "message_id": assistant_message["message_id"],
         "answer": answer_text,
-        "spoken_text": raw_answer,
+        # The reader reads emoji and markdown out loud, so the spoken copy is plain sentences.
+        "spoken_text": for_speech(raw_answer),
         "voice_footer": voice_footer,
         "quick_replies": ((flow_turn or {}).get("quick_replies") or []) if present_options else [],
         "suggestions": suggestions,

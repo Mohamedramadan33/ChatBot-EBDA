@@ -1,0 +1,197 @@
+"""How an answer is laid out: one idea per line, a fitting emoji, short lines.
+
+The farmer reads on a phone, in a hurry, sometimes in the field. A dense paragraph buries
+the advice, so every point gets its own line, an emoji that says what kind of point it is,
+and a line short enough to read without losing the place.
+
+The voice note is the opposite surface: the reader reads emoji out loud, so the spoken text
+is plain sentences with no markup. `for_speech` is the one conversion for that.
+
+Nothing here changes the wording. It only decides where the lines break and which emoji
+leads a line, so the number guard and the content rules still see the same text.
+"""
+from __future__ import annotations
+
+import re
+
+MAX_LINE = 120
+
+# The kind of point, from the words it uses, in the three languages the advisor speaks.
+EMOJI_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("⚠️", ("تحذير", "ممنوع", "خطر", "احترس", "ضرر", "warn", "avoid", "danger", "caution",
+            "never", "vorsicht", "nicht ", "gefahr", "schaden")),
+    ("💧", ("ري", "ماء", "مياه", "رطوبة", "irrig", "water", "moist", "bewässer", "wasser", "feucht")),
+    ("🐛", ("آف", "حشر", "مرض", "أمراض", "مكافح", "فطر", "pest", "disease", "insect", "fung",
+            "schädl", "krankheit", "pilz", "befall")),
+    ("✂️", ("حصاد", "قطف", "جمع المحصول", "harvest", "ernte", "pflück", "schnitt")),
+    ("📦", ("تخزين", "مخزن", "تبريد", "تعبئة", "تداول", "storage", "store", "lager", "kühl",
+            "verpack", "transport")),
+    ("💰", ("اقتصاد", "تكلفة", "سعر", "ربح", "تسويق", "cost", "price", "econom", "profit",
+            "market", "kosten", "preis", "gewinn", "vermarkt")),
+    ("🌱", ("تسميد", "سماد", "كمبوست", "خصوبة", "تربة", "بذور", "شتل", "زراعة", "نمو",
+            "fertil", "compost", "nutrient", "soil", "seed", "plant", "growth", "düng",
+            "boden", "saat", "wachstum", "nährstoff")),
+)
+DEFAULT_EMOJI = "🌿"
+
+_EMOJI_RE = re.compile(
+    "[" "\U0001F300-\U0001FAFF" "\U0001F000-\U0001F2FF" "\u2600-\u27BF"
+    "\uFE0F" "\u200D" "\U0001F900-\U0001F9FF" "]"
+)
+_LEAD_EMOJI = re.compile(r"^[\s\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]*")
+_MD_BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
+_BULLET = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
+_HTML = re.compile(r"<[^>]+>")
+_SENTENCE = re.compile(r"(?<=[.!?؟।])\s+|(?<=[؛])\s+")
+_HEADING = re.compile(r"^\s*(?:\*\*|__)?\s*([^:\n]{2,60}?)\s*(?:\*\*|__)?\s*:\s*$")
+
+
+def pick_emoji(line: str) -> str:
+    """The emoji that fits this point, from the words it uses."""
+    low = (line or "").lower()
+    for emoji, words in EMOJI_RULES:
+        if any(word in low for word in words):
+            return emoji
+    return DEFAULT_EMOJI
+
+
+def _strip_lead_emoji(line: str) -> str:
+    return _LEAD_EMOJI.sub("", line, count=1).strip()
+
+
+def _wrap(line: str, width: int = MAX_LINE) -> list[str]:
+    """Break one long line at word boundaries, keeping every number with its unit."""
+    words = line.split()
+    if len(line) <= width or not words:
+        return [line]
+    out: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        if len(candidate) <= width:
+            current = candidate
+        else:
+            out.append(current)
+            current = word
+    out.append(current)
+    return out
+
+
+CONTINUATION = "\u2003"  # an em space: the line continues the point above it
+
+
+def _split_points(line: str) -> list[str]:
+    """A long line holding several sentences becomes one line per sentence.
+
+    A wrapped piece keeps a continuation mark so the renderer knows it belongs to the point
+    above and must not get an emoji of its own.
+    """
+    if len(line) <= MAX_LINE:
+        return [line]
+    pieces = [piece.strip() for piece in _SENTENCE.split(line) if piece.strip()]
+    if len(pieces) <= 1:
+        wrapped = _wrap(line)
+        return [wrapped[0]] + [f"{CONTINUATION}{piece}" for piece in wrapped[1:]]
+    out: list[str] = []
+    for piece in pieces:
+        wrapped = _wrap(piece)
+        out.append(wrapped[0])
+        out.extend(f"{CONTINUATION}{part}" for part in wrapped[1:])
+    return out
+
+
+def format_answer(text: str, language: str = "ar") -> str:
+    """One point per line, an emoji that fits, short lines, a blank line between sections."""
+    body = (text or "").strip()
+    if not body:
+        return ""
+    # A YouTube card is markup, not prose: keep those blocks untouched.
+    keep_verbatim: list[str] = []
+    if "<div" in body or "img.youtube.com" in body:
+        blocks = re.split(r"(\n{2,})", body)
+        rebuilt: list[str] = []
+        for block in blocks:
+            if "<div" in block or "img.youtube.com" in block:
+                keep_verbatim.append(block)
+                rebuilt.append(f"\x00CARD{len(keep_verbatim) - 1}\x00")
+            else:
+                rebuilt.append(block)
+        body = "".join(rebuilt)
+
+    lines = [line.rstrip() for line in body.split("\n")]
+    sections: list[tuple[str | None, list[str]]] = []
+    heading: str | None = None
+    points: list[str] = []
+
+    def flush() -> None:
+        nonlocal heading, points
+        if heading is not None or points:
+            sections.append((heading, points))
+        heading, points = None, []
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("\x00CARD"):
+            points.append(line)
+            continue
+        if line.startswith("**") and line.endswith("**") and 3 < len(line) <= 70:
+            flush()
+            heading = _strip_lead_emoji(line.strip("*").strip())
+            continue
+        heading_match = _HEADING.match(line)
+        if heading_match and len(line) <= 70:
+            flush()
+            heading = _strip_lead_emoji(heading_match.group(1))
+            continue
+        line = _BULLET.sub("", line)
+        for piece in _split_points(_strip_lead_emoji(line)):
+            if not piece.strip():
+                continue
+            points.append(piece if piece.startswith(CONTINUATION) else piece.strip())
+    flush()
+
+    headings = [name for name, _ in sections if name]
+    bold_headings = len(headings) >= 2
+
+    rendered: list[str] = []
+    for name, section_points in sections:
+        if name:
+            if rendered:
+                rendered.append("")
+            rendered.append(f"**{name}**" if bold_headings else f"{name}:")
+        for point in section_points:
+            if point.startswith("\x00CARD"):
+                rendered.append(keep_verbatim[int(point[5:-1])])
+                continue
+            if point.startswith(CONTINUATION):
+                rendered.append(f"   {point.lstrip(CONTINUATION)}")
+                continue
+            rendered.append(f"{pick_emoji(point)} {point}")
+        if name:
+            rendered.append("")
+    out = "\n".join(rendered).strip()
+    return re.sub(r"\n{3,}", "\n\n", out)
+
+
+def for_speech(text: str) -> str:
+    """The same answer for the reader: plain sentences, no emoji, no markdown, no bullets."""
+    body = _HTML.sub(" ", text or "")
+    body = _MD_BOLD.sub(lambda m: m.group(1) or m.group(2) or "", body)
+    body = _EMOJI_RE.sub("", body)
+    sentences: list[str] = []
+    for line in body.split("\n"):
+        continuation = line.startswith(CONTINUATION) or line.startswith("   ")
+        line = _BULLET.sub("", line.replace(CONTINUATION, "")).strip()
+        if not line:
+            continue
+        if continuation and sentences:
+            sentences[-1] = f"{sentences[-1].rstrip('.')} {line}"
+            continue
+        if not line.endswith((".", "!", "?", "؟", "؛", ":")):
+            line = f"{line}."
+        sentences.append(line)
+    spoken = " ".join(sentences)
+    spoken = re.sub(r"\s{2,}", " ", spoken)
+    return spoken.strip()

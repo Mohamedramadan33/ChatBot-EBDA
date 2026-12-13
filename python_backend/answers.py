@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from . import i18n
+from .answer_format import for_speech, format_answer
 from .answer_surface import for_farmer
 
 # One line to flip: True closes every answer with the engineer line, not only the ungrounded
@@ -245,6 +246,8 @@ def finalize_answer(
     # The check runs whether or not the files answered: an answer written from general
     # knowledge has no source for any figure either.
     answer = strip_unsourced_numbers(answer, hits, language=lang)
+    # One idea per line, an emoji that fits, short lines: the shape of an answer on a phone.
+    answer = format_answer(answer, language=lang)
     answer = youtube_cards(answer)
 
     if not has_evidence:
