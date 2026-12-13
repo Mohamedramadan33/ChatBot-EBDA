@@ -456,6 +456,46 @@ class AgronomyRAGPipeline:
             return False
         return True
 
+    def _video_hits(self, query: str, limit: int = 2) -> list[dict[str, Any]]:
+        """The catalogue rows that answer a video request, whatever the crop scoping says.
+
+        A video row carries the crop in its topic, not in the crop field, so the crop filter
+        that scopes the text retrievers would drop every one of them.
+        """
+        words = [w for w in tokenize(query, drop_stopwords=True) if len(w) > 2]
+        if not words:
+            return []
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for chunk in self.chunks:
+            if chunk.get("doc_kind") != "video":
+                continue
+            haystack = f"{chunk.get('text', '')} {chunk.get('crop', '')} {chunk.get('axis_label', '')}"
+            haystack = haystack + " " + str(chunk.get("metadata", {}).get("video_title", ""))
+            score = sum(1 for word in words if word in haystack)
+            if score:
+                metadata = chunk.get("metadata", {})
+                scored.append(
+                    (
+                        score,
+                        {
+                            "id": chunk["chunk_id"],
+                            "text": chunk.get("text", ""),
+                            "source": chunk.get("source", ""),
+                            "doc_kind": "video",
+                            "crop": chunk.get("crop", ""),
+                            "axis": chunk.get("axis", ""),
+                            "axis_label": chunk.get("axis_label", ""),
+                            "section": chunk.get("section", ""),
+                            "video_url": metadata.get("video_url", ""),
+                            "video_title": metadata.get("video_title", ""),
+                            "score": 1.0 + 0.1 * score,
+                            "retrievers": ["video"],
+                        },
+                    )
+                )
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [item for _score, item in scored[:limit]]
+
     def retrieve(
         self,
         query: str,
@@ -665,7 +705,14 @@ class AgronomyRAGPipeline:
             results = on_axis
 
         results.sort(key=lambda item: item["score"], reverse=True)
-        return results[:top_k]
+        results = results[:top_k]
+        if wants_video:
+            # The farmer asked to watch: the catalogue rows lead, and the text answer follows.
+            videos = self._video_hits(query)
+            if videos:
+                have = {item.get("id") for item in results}
+                results = [item for item in videos if item.get("id") not in have] + results
+        return results[: top_k + 2]
 
     # ------------------------------------------------------------------ diagnostics
 
