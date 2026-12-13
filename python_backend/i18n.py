@@ -134,14 +134,14 @@ _GERMAN_MARKERS = (
 
 MESSAGES: dict[str, dict[str, str]] = {
     "no_evidence_notice": {
-        "ar": "مفيش عندنا سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من أدلة الجمعية.",
+        "ar": "مفيش عندنا سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من توصيات الجمعية.",
         "en": "We have no record covering this question, so the answer below is general advice, not the association's guidance.",
         "de": "Die Unterlagen des Verbands enthalten keinen Eintrag zu dieser Frage. Die folgende Antwort ist ein allgemeiner Hinweis, keine Empfehlung des Verbands.",
     },
     "general_advice_label": {
-        "ar": "إجابة عامة (مش من أدلة الجمعية)",
-        "en": "General advice (not the association's guidance)",
-        "de": "Allgemeiner Hinweis (nicht aus den Unterlagen des Verbands)",
+        "ar": "إجابة عامة",
+        "en": "General advice",
+        "de": "Allgemeiner Hinweis",
     },
     "sources_header": {
         "ar": "المصادر من ملفات الجمعية:",
@@ -166,13 +166,13 @@ MESSAGES: dict[str, dict[str, str]] = {
     "menu": {
         "ar": (
             "تحت أمرك. تقدر تسألني سؤالك الزراعي مباشرة باللي انت عايزه، أو تختار من دول:\n"
-            "• اكتب اسم المحصول والمشكلة، وأنا أدور في أدلة الجمعية وأرد عليك.\n"
+            "• اكتب اسم المحصول والمشكلة، وأنا أرد عليك باللي عندنا.\n"
             "• اكتب «تسجيل» لو عايز تسجل في الجمعية.\n"
             "• اكتب «الأسئلة الشائعة» لو عايز أهم أسئلة الزراعة العضوية."
         ),
         "en": (
             "Happy to help. Ask your farming question directly, or:\n"
-            "• Write the crop and the problem, and I will search the association's guidance and answer.\n"
+            "• Write the crop and the problem, and I will answer with what we have.\n"
             "• Type “register” to register with the association.\n"
             "• Ask “what is the association?” to learn about EBDA."
         ),

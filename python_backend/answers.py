@@ -40,15 +40,15 @@ SOURCES_IN_ANSWER = os.environ.get("SHOW_SOURCES_IN_ANSWER", "0").strip() in {"1
 # Plain text, digits only: on WhatsApp and Messenger a bare number is tappable and copyable
 # on its own, and a link or a button is more than the message needs.
 CLOSING_WITH_PHONE = {
-    "ar": "أفضل حاجة إنك تكلم مهندس من الجمعية على الرقم {phone}.",
-    "en": "The best thing is to talk to an engineer from the association on {phone}.",
-    "de": "Am besten sprichst du mit einem Ingenieur des Verbands unter {phone}.",
+    "ar": "الحالة دي محتاجة رأي مهندس من الجمعية. كلم المهندس المختص على {phone}.",
+    "en": "This case needs an association engineer. Call the specialist engineer on {phone}.",
+    "de": "Dieser Fall braucht einen Ingenieur des Verbands. Ruf den zuständigen Ingenieur unter {phone} an.",
 }
 
 CLOSING_WITHOUT_PHONE = {
-    "ar": "أفضل حاجة إنك تكلم مهندس من الجمعية.",
-    "en": "The best thing is to talk to an engineer from the association.",
-    "de": "Am besten sprichst du mit einem Ingenieur des Verbands.",
+    "ar": "الحالة دي محتاجة رأي مهندس من الجمعية. كلم المهندس المختص.",
+    "en": "This case needs an association engineer. Call the specialist engineer.",
+    "de": "Dieser Fall braucht einen Ingenieur des Verbands. Ruf den zuständigen Ingenieur an.",
 }
 
 # Shown when there is nothing at all to say: the closing line on its own still helps.
@@ -228,38 +228,39 @@ def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: s
     return f"{body}\n\n{note}" if body else note
 
 
-# What the answer says when the files hold nothing on the subject the question asked about:
-# the crop is covered, this axis is not. Naming the subject keeps it honest without
-# answering from a different one.
+# The subject the question named has nothing behind it. The reply is a handoff, not a
+# report about what the association holds: the farmer wants the person who knows.
 AXIS_NAMES = {
-    "irrigation": {"ar": "الري", "en": "irrigation", "de": "zur Bewässerung"},
-    "fertilization": {"ar": "التسميد", "en": "fertilising", "de": "zur Düngung"},
-    "pest_control": {"ar": "المكافحة والأمراض", "en": "pest control and diseases", "de": "zu Pflanzenschutz und Krankheiten"},
-    "harvest": {"ar": "الحصاد", "en": "harvesting", "de": "zur Ernte"},
-    "post_harvest": {"ar": "ما بعد الحصاد والتخزين", "en": "post-harvest and storage", "de": "zu Nachernte und Lagerung"},
-    "seeds": {"ar": "البذور والشتلات", "en": "seeds and seedlings", "de": "zu Saatgut und Jungpflanzen"},
-    "environment": {"ar": "الاحتياجات البيئية والتربة", "en": "growing conditions and soil", "de": "zu Standort und Boden"},
-    "overview": {"ar": "المعلومات العامة", "en": "the general record", "de": "zu den allgemeinen Angaben"},
-    "services": {"ar": "خدمات الجمعية", "en": "association services", "de": "zu Verbandsleistungen"},
-    "education": {"ar": "الإرشاد والتعليم", "en": "guidance and training", "de": "zu Beratung und Schulung"},
-}
-
-AXIS_GAP = {
-    "ar": "مفيش في أدلة الجمعية تفاصيل كافية عن {axis} لمحصول {crop}. الأفضل إنك تكلم مهندس من الجمعية.",
-    "en": "The association's guidance has no details on {axis} for {crop}. Best to talk to an association engineer.",
-    "de": "Die Leitfäden des Verbands enthalten keine Einzelheiten {axis} für {crop}. Am besten sprichst du mit einem Ingenieur des Verbands.",
+    "irrigation": {"ar": "الري", "en": "irrigation", "de": "Bewässerung"},
+    "fertilization": {"ar": "التسميد", "en": "fertilising", "de": "Düngung"},
+    "pest_control": {"ar": "المكافحة والأمراض", "en": "pest control and diseases", "de": "Pflanzenschutz"},
+    "harvest": {"ar": "الحصاد", "en": "harvesting", "de": "Ernte"},
+    "post_harvest": {"ar": "ما بعد الحصاد والتخزين", "en": "post-harvest and storage", "de": "Nachernte"},
+    "seeds": {"ar": "البذور والشتلات", "en": "seeds and seedlings", "de": "Saatgut"},
+    "environment": {"ar": "الاحتياجات البيئية والتربة", "en": "growing conditions and soil", "de": "Standort und Boden"},
+    "overview": {"ar": "المعلومات العامة", "en": "the general record", "de": "die allgemeinen Angaben"},
+    "services": {"ar": "خدمات الجمعية", "en": "association services", "de": "Verbandsleistungen"},
+    "education": {"ar": "الإرشاد والتعليم", "en": "guidance and training", "de": "Beratung"},
 }
 
 
 def axis_gap_answer(axes: list[str], language: str = "ar", crop: str = "") -> str:
-    """The honest reply when the crop is known but the subject asked about is not covered."""
-    lang = language if language in AXIS_GAP else "ar"
-    names = [AXIS_NAMES.get(axis, {}).get(lang, axis) for axis in (axes or []) if axis]
-    subject = " و ".join(names[:2]) if lang == "ar" else (", ".join(names[:2]) or names[0])
-    subject = subject or AXIS_NAMES["irrigation"][lang]
-    if not crop:
-        crop = {"ar": "ده", "en": "this crop", "de": "diese Kultur"}[lang]
-    return AXIS_GAP[lang].format(axis=subject, crop=crop)
+    """When the subject is not covered, the answer is the handoff line on its own."""
+    return engineer_closing(language)
+
+
+# A reply that hedges its own coverage gets the handoff line underneath it, so a partial
+# answer still ends with a person to call.
+_HEDGES = (
+    "مش مغطية", "مش مغطي", "مش متغطي", "غير مغطى", "مش موجود عندنا", "مش عندنا تفاصيل",
+    "not covered", "does not cover", "no details", "not available",
+    "nicht abgedeckt", "keine Einzelheiten", "nicht enthalten",
+)
+
+
+def hedges_coverage(text: str) -> bool:
+    low = (text or "").lower()
+    return any(hedge in low for hedge in _HEDGES)
 
 
 def finalize_answer(
@@ -284,6 +285,11 @@ def finalize_answer(
     answer = format_answer(answer, language=lang)
     answer = youtube_cards(answer)
 
+    closing = engineer_closing(lang)
+    if hedges_coverage(answer) and closing and closing not in answer:
+        # A partial answer ends with a person to call, not with a note about coverage.
+        answer = f"{answer}\n\n{closing}"
+
     if not has_evidence:
         if not answer:
             answer = EMPTY_ANSWER[lang]
@@ -294,6 +300,8 @@ def finalize_answer(
             "sources_block": "",
         }
 
+    if hedges_coverage(answer) and closing and closing not in answer:
+        answer = f"{answer}\n\n{closing}"
     sources_block = build_sources_block(hits, language=lang)
     if sources_block and SOURCES_IN_ANSWER:
         answer = f"{answer}{sources_block}"
