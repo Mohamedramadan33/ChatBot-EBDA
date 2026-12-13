@@ -728,7 +728,7 @@ async def _run_advisor_turn_arabic(
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
     # The subject the farmer named is decisive: when the crop has nothing on that subject,
     # the answer says so instead of answering from a different subject.
-    asked_axes = detect_axes(search_text or text) if (search_text or text) else []
+    asked_axes = detect_axes(str(globals().get("search_text") or text or ""))
     axis_gap = bool(asked_axes) and not retrieved
     about_association = bool(text) and (mentions_association(text) or mentions_association(search_text))
     if about_association and not any(hit.get("crop") for hit in retrieved):
