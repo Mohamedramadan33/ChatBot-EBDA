@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -33,15 +32,14 @@ except ImportError:  # pragma: no cover - depends on what is installed
             return cls
 
 from .agronomy_axes import GENERAL_AXIS, axis_label
-from .axis_intent import detect_axes, expand_with_file_words
+from . import organic_guard
+from .axis_intent import AXIS_INTENT_TERMS, detect_axes
 from .evidence_gate import HARD_COVERAGE_FLOOR, TOPICLESS_COVERAGE_FLOOR
 from .evidence_gate import check as check_evidence_gate
 from .chunk_store import ChunkStore
-from .axis_intent import AXIS_INTENT_TERMS, detect_axes
+from .axis_intent import detect_axes
 from .chunking import GENERAL_AXIS, Chunk, axis_label, chunks_for_directory, chunks_for_file
 from .config import settings
-
-logger = logging.getLogger("agripulse")
 from .lexical import LexicalIndex
 from .text_normalize import strip_definite_article, tokenize
 
@@ -100,21 +98,6 @@ class GeminiGenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             for embedding in response.embeddings or []:
                 embeddings.append(list(embedding.values))
         return embeddings
-
-
-# Subjects that appear in a crop column but are not crops (compared without "ال").
-COMMON_CROP_NAMES = {
-    "فول": "الفول البلدي",
-}
-
-NON_CROP_TOPICS = frozenset(
-    strip_definite_article(topic)
-    for topic in (
-        "الري", "التربة", "الأسمدة والكمبوست", "الزراعة العضوية", "المكافحة الحيوية",
-        "الكربون والمناخ", "الثروة الحيوانية", "تعريفي بالجمعية", "حلقات تدريبية",
-        "شهادات الكربون", "الأجروفورست",
-    )
-)
 
 
 class AgronomyRAGPipeline:
@@ -192,13 +175,9 @@ class AgronomyRAGPipeline:
         # Farmers write "الفراولة" where the sheet says "فراولة", so compare without the
         # definite article. Several crops also appear under two spellings in the sheet
         # (كلانديولا / الكلانديولا), which then resolve to the same key.
-        # The video catalogue files some videos under a topic in its crop column (الري،
-        # التربة، المكافحة الحيوية ...). Those are subjects, not crops: treating "الري" as a
-        # crop scoped every irrigation question to three videos and returned nothing.
         self._crop_tokens = [
             (crop, [strip_definite_article(token) for token in tokenize(crop, drop_stopwords=False)])
             for crop in self.store.crops()
-            if strip_definite_article(crop.strip()) not in NON_CROP_TOPICS
         ]
 
     def detect_crops(self, query: str) -> list[str]:
@@ -222,13 +201,6 @@ class AgronomyRAGPipeline:
                     found.append((span, crop))
                     break
         if not found:
-            # Short everyday names, tried only when no full crop name matched: a farmer says
-            # "الفول" for faba bean, while "فول الصويا" and "الفول السوداني" match in full above.
-            known = {crop for crop, _tokens in self._crop_tokens}
-            for token in query_tokens:
-                crop = COMMON_CROP_NAMES.get(token)
-                if crop and crop in known:
-                    return [crop]
             return []
         found.sort(reverse=True)
         longest = found[0][0]
@@ -240,11 +212,11 @@ class AgronomyRAGPipeline:
         return kept
 
     def _fill_document_crops(self, chunks: list[Any]) -> list[Any]:
-        """Give a document's chunks the crop and the subject the document is about.
+        """Give a document's chunks the crop the document is about.
 
         A guide's chunks carry no crop of their own, so a question naming a crop would
-        filter every one of them out; and a page labelled "general" leaves a subject
-        question with a crop but no record on the subject, and the answer comes back empty.
+        filter every one of them out. The crop is read from the document as a whole, which
+        is what a single-crop guide is about.
         """
         by_source: dict[str, list[Any]] = {}
         for chunk in chunks:
@@ -257,6 +229,9 @@ class AgronomyRAGPipeline:
                 for chunk in group:
                     chunk.metadata["crop"] = crop
             for chunk in group:
+                # A guide's pages are all "general" until each one says what it is about;
+                # without that, a question naming a subject finds the crop but no record
+                # on the subject, and the answer comes back empty.
                 if chunk.metadata.get("axis") in ("", None, GENERAL_AXIS.id):
                     axis = self._dominant_axis(chunk.text)
                     if axis:
@@ -265,7 +240,11 @@ class AgronomyRAGPipeline:
         return chunks
 
     def _dominant_axis(self, text: str) -> str:
-        """The subject a chunk talks about most, by how often each axis's words appear."""
+        """The subject a chunk talks about most, by how often each axis's words appear.
+
+        Taking the first axis detected is wrong for a page that mentions a pest once and
+        irrigation ten times, and that page then drops out of an irrigation question.
+        """
         lowered = text or ""
         best_axis = ""
         best_hits = 0
@@ -276,7 +255,12 @@ class AgronomyRAGPipeline:
         return best_axis if best_hits >= 2 else ""
 
     def _document_crop(self, text: str) -> str:
-        """The crop a document is mostly about, by how often its name appears."""
+        """The crop a document is mostly about, by how often its name appears.
+
+        Longest-match detection is wrong at document level: a guide mentions dozens of
+        other crops in passing, and the longest catalogue name wins. Frequency is the
+        signal a single-crop guide actually carries.
+        """
         tokens = [
             strip_definite_article(token) for token in tokenize(text, drop_stopwords=False)
         ]
@@ -306,6 +290,9 @@ class AgronomyRAGPipeline:
                 "missing_data_dir": str(folder),
             }
         chunks = self._fill_document_crops(list(chunks_for_directory(folder)))
+        # The organic ceiling, applied to the corpus itself: a record naming a synthetic
+        # input never reaches the index, so no answer can quote it back.
+        chunks, dropped = organic_guard.drop_banned_chunks(chunks)
         files = sorted({chunk.metadata.get("source", "") for chunk in chunks})
         stored = self.store.replace_all(chunks)
         self.refresh_index()
@@ -314,12 +301,15 @@ class AgronomyRAGPipeline:
         return {
             "files_processed": len(files),
             "chunks_upserted": stored,
+            "chunks_dropped_banned": len(dropped),
+            "dropped_banned": dropped[:20],
             "collection_count": self.collection_count,
             "files": files,
         }
 
     def ingest_file(self, path: Path) -> int:
         chunks = self._fill_document_crops(list(chunks_for_file(Path(path))))
+        chunks, _dropped = organic_guard.drop_banned_chunks(chunks)
         if not chunks:
             return 0
         # Replace every chunk that came from this source, then insert the new ones.
@@ -338,41 +328,10 @@ class AgronomyRAGPipeline:
                 pass
 
     def _rebuild_vectors(self, chunks: Iterable[Chunk]) -> None:
-        """Bring the vector index in line with the chunks, embedding only what changed.
-
-        A chunk's id is a hash of its source, section and text, so an id already in the
-        collection already has the right embedding. Re-embedding all ~1000 chunks on every
-        start used up the free embedding quota (1000 requests a day) in a few restarts.
-        """
-        if not self.vector_enabled or self.collection is None:
+        if not self.vector_enabled:
             return
-        items = list(chunks)
-        wanted = {chunk.id: chunk for chunk in items}
-        try:
-            existing = set(self.collection.get(include=[])["ids"])
-        except Exception:
-            self.reset_vectors()
-            self._upsert_vectors(items)
-            return
-        stale = sorted(existing - set(wanted))
-        if stale:
-            try:
-                self.collection.delete(ids=stale)
-            except Exception as exc:
-                logger.warning("Could not drop %s stale vectors: %s", len(stale), exc)
-        kept = [wanted[chunk_id] for chunk_id in wanted if chunk_id in existing]
-        if kept:
-            try:
-                # Metadata only: no new embedding is computed for these.
-                self.collection.update(
-                    ids=[chunk.id for chunk in kept],
-                    metadatas=[_sanitize_metadata(chunk.metadata) for chunk in kept],
-                )
-            except Exception as exc:
-                logger.warning("Could not refresh vector metadata: %s", exc)
-        fresh = [chunk for chunk_id, chunk in wanted.items() if chunk_id not in existing]
-        logger.info("Vectors: %s kept, %s new, %s removed", len(kept), len(fresh), len(stale))
-        self._upsert_vectors(fresh)
+        self.reset_vectors()
+        self._upsert_vectors(chunks)
 
     def _upsert_vectors(self, chunks: Iterable[Chunk]) -> None:
         if not self.vector_enabled or self.collection is None:
@@ -507,7 +466,6 @@ class AgronomyRAGPipeline:
         )
         pool = max(top_k * 4, 20)
 
-        query = expand_with_file_words(query)
         coverage = self.lexical.query_coverage(query)
         detected_crops = self.detect_crops(query)
         gate = check_evidence_gate(query, coverage, crops=detected_crops)
@@ -649,10 +607,14 @@ class AgronomyRAGPipeline:
             item["score"] *= DOC_KIND_WEIGHTS.get(item.get("doc_kind", ""), 1.0)
             text = item.get("text", "")
             if not query_wants_cost:
+                # A feasibility study sits inside the same page as the irrigation section,
+                # and its prices would otherwise lead an answer about watering.
                 cost_hits = sum(text.count(term) for term in cost_terms)
                 if cost_hits:
                     item["score"] /= 1.0 + 0.2 * cost_hits
             if asks_quantity:
+                # A number without its basis ("20-30" per feddan or per qirat?) is a hazard,
+                # so a chunk that states the basis outranks one that leaves it out.
                 unit_hits = sum(text.count(term) for term in unit_terms)
                 if unit_hits:
                     item["score"] += 0.01 * min(unit_hits, 4)
@@ -673,6 +635,8 @@ class AgronomyRAGPipeline:
             # the files do not cover this one.
             same_crop = [item for item in results if item.get("crop") in intended_crops]
             if same_crop:
+                # The crop is decisive. When the crop has no record on the subject asked
+                # about, its own chunks still answer better than an empty reply.
                 results = same_crop
 
         if intended_axes:
@@ -692,47 +656,6 @@ class AgronomyRAGPipeline:
 
         results.sort(key=lambda item: item["score"], reverse=True)
         return results[:top_k]
-
-    def association_overview(self, limit: int = 3) -> list[dict[str, Any]]:
-        """The association's own description of itself, for "what is EBDA / how do I join".
-
-        Questions about the association carry no crop or agronomic subject, so the evidence
-        gate declines them. The overview passages and one introduction video are returned
-        here directly, in the same shape as retrieve(), so they are cited like any answer.
-        """
-        overview = [
-            chunk for chunk in self.chunks
-            if chunk.get("doc_kind") in ("guide", "record")
-            and "الجمعية المصرية للزراعة الحيوية" in (chunk.get("section") or "")
-        ]
-        videos = [
-            chunk for chunk in self.chunks
-            if chunk.get("doc_kind") == "video" and "تعريفي بالجمعية" in (chunk.get("section") or "")
-        ]
-        picked = overview[: max(limit - 1, 1)] + videos[:1]
-        items: list[dict[str, Any]] = []
-        for rank, chunk in enumerate(picked, start=1):
-            item = {
-                "id": chunk["chunk_id"],
-                "text": chunk["text"],
-                "source": chunk["source"],
-                "doc_kind": chunk["doc_kind"],
-                "crop": chunk["crop"],
-                "axis": chunk["axis"],
-                "axis_label": chunk["axis_label"],
-                "section": chunk["section"],
-                "format": chunk["metadata"].get("format", ""),
-                "source_type": chunk["metadata"].get("source_type", "local_file"),
-                "lexical_score": 0.0,
-                "similarity": None,
-                "score": round(1.0 / rank, 6),
-                "retrievers": ["association_overview"],
-            }
-            for key in ("video_url", "video_title", "video_topic", "video_duration"):
-                if key in chunk["metadata"]:
-                    item[key] = chunk["metadata"][key]
-            items.append(item)
-        return items
 
     # ------------------------------------------------------------------ diagnostics
 

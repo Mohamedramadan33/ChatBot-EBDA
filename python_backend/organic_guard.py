@@ -66,6 +66,19 @@ BANNED_INPUTS: tuple[BannedInput, ...] = (
         "ammonium nitrate",
     ),
     BannedInput(
+        "calcium_nitrate",
+        ("نترات كالسيوم", "نترات الكالسيوم", "كالسيوم نترات", "calcium nitrate", "kalksalpeter"),
+        "calcium nitrate",
+    ),
+    BannedInput(
+        "synthetic_growth_regulator",
+        (
+            "منظمات النمو المصنعة", "منظم نمو مصنع", "منظمات نمو مصنعة", "هرمونات نمو مصنعة",
+            "synthetic growth regulator", "synthetic growth regulators",
+        ),
+        "synthetic growth regulator",
+    ),
+    BannedInput(
         "synthetic_npk",
         (
             "سماد مركب كيماوي", "سماد كيماوي", "سماد معدني", "أسمدة كيماوية", "اسمدة كيماوية",
@@ -195,6 +208,26 @@ def _term_pattern(term: str) -> re.Pattern[str]:
     return re.compile(re.escape(folded))
 
 
+# Names that contain a banned word but describe an allowed input. "سوبر فوسفات حيوي" is
+# rock phosphate activated with bacteria, which the association approves, and it carries
+# the words of the manufactured product. These are removed from the text before the check.
+ALLOWED_PHRASES: tuple[str, ...] = (
+    "سوبر فوسفات حيوي",
+    "السوبر فوسفات الحيوي",
+    "سوبر فوسفات حيوى",
+    "سوبر فوسفات حيوية",
+    "bio super phosphate",
+    "biological superphosphate",
+)
+
+
+def _mask_allowed(folded: str) -> str:
+    masked = folded
+    for phrase in ALLOWED_PHRASES:
+        masked = masked.replace(_fold(phrase), " ")
+    return masked
+
+
 _PATTERNS: tuple[tuple[BannedInput, str, re.Pattern[str]], ...] = tuple(
     (banned, name, _term_pattern(name))
     for banned in BANNED_INPUTS
@@ -209,8 +242,8 @@ def find_banned(text: str) -> list[Trip]:
     the association's answers never put the word in a member's head, not that they never
     say it in a negative sentence.
     """
-    folded = _fold(text)
-    if not folded:
+    folded = _mask_allowed(_fold(text))
+    if not folded.strip():
         return []
     trips: list[Trip] = []
     seen: set[str] = set()
@@ -366,3 +399,54 @@ def count_trips() -> int:
         return len(log_path().read_text(encoding="utf-8").splitlines())
     except Exception:
         return 0
+
+MIN_INGEST_CHARS = 80
+
+
+def drop_banned_chunks(chunks: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Split chunks into the ones that stay and the ones naming a banned input.
+
+    The corpus is the association's own record, so a synthetic input in it is not the
+    model's mistake: it is a line that must not reach a farmer at all. Dropping the chunk
+    is the only fix that leaves the file untouched.
+    """
+    kept: list[Any] = []
+    dropped: list[dict[str, Any]] = []
+    scrubbed_chunks: list[dict[str, Any]] = []
+    for chunk in chunks:
+        text = getattr(chunk, "text", "") or ""
+        trips = find_banned(text)
+        if not trips:
+            kept.append(chunk)
+            continue
+        metadata = getattr(chunk, "metadata", {}) or {}
+        # The offending sentences go first: a crop row is mostly irrigation and harvest
+        # timing, and losing the whole row over one fertiliser line costs the farmer more
+        # than the line is worth. What survives must still be a usable record.
+        scrubbed = scrub(text)
+        record = {
+            "source": metadata.get("source", ""),
+            "section": metadata.get("section", ""),
+            "banned": [trip.banned_id for trip in trips],
+            "text": text[:400],
+            "kept_chars": len(scrubbed),
+        }
+        if len(scrubbed) < max(MIN_INGEST_CHARS, int(len(text) * 0.4)):
+            dropped.append(record)
+            continue
+        chunk.text = scrubbed
+        scrubbed_chunks.append(record)
+        kept.append(chunk)
+    if dropped or scrubbed_chunks:
+        logger.warning(
+            "Organic filter: dropped %s chunk(s), scrubbed %s", len(dropped), len(scrubbed_chunks)
+        )
+        try:
+            path = log_path().with_name("ingest_drops.jsonl")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                for item in dropped + scrubbed_chunks:
+                    handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    return kept, dropped
