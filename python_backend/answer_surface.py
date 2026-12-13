@@ -124,12 +124,16 @@ def drop_file_talk(text: str) -> str:
     return "\n".join(kept)
 
 
+_DOUBLED = re.compile(r"\b(المعلومات|المتاحة|الأدلة)\s+\1\b")
+
+
 def tidy(text: str) -> str:
     """Collapse the blank space a removal leaves, without touching the wording."""
     text = re.sub(r"\(\s*\)", "", text)
     text = re.sub(r"\[\s*\]", "", text)
     text = re.sub(r"\(\s+", "(", text)
     text = re.sub(r"\s+\)", ")", text)
+    text = _DOUBLED.sub(r"\1", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r" +([،,.!?؛:])", r"\1", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
