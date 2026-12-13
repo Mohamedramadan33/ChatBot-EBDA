@@ -120,7 +120,8 @@ def build() -> list[dict]:
                         "expected_axis_label": axis_label(axis_id),
                         "expected_source": data_path.name,
                         "expect_any_of": _anchors(cell),
-                        "source_passage": cell[:600],
+                        # No copy of the record itself: this file is committed, the records are not.
+                        "source_passage": "",
                     }
                 )
                 picked += 1
