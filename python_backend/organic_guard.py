@@ -53,6 +53,17 @@ class BannedInput:
 # top-dressing, a broad-spectrum herbicide, a contact insecticide, a fumigant.
 BANNED_INPUTS: tuple[BannedInput, ...] = (
     BannedInput(
+        "synthetic_adjuvant",
+        (
+            "أجرسيون", "اجرسيون", "أجريسيون", "اجريسيون", "أجرسيوم", "اجرسيوم",
+            "مادة ناشرة", "مادة لاصقة", "ناشر لاصق", "مادة ناشرة لاصقة",
+            "اجروسبون", "أجروسبون",
+            "surfactant", "spreader", "spreader-sticker", "adjuvant", "wetting agent",
+            "netzmittel", "haftmittel", "benetzungsmittel",
+        ),
+        "synthetic surfactant / spreader-sticker",
+    ),
+    BannedInput(
         "urea",
         ("يوريا", "اليوريا", "urea", "harnstoff", "hamstoff"),
         "urea (nitrogen fertiliser)",

@@ -640,19 +640,11 @@ class AgronomyRAGPipeline:
                 results = same_crop
 
         if intended_axes:
-            # The sources shown should be about the subject the question asked about, but a
-            # page whose axis was read slightly wrong must not take the answer's numbers
-            # with it: the best same-crop chunks fill any gap under two results.
+            # The subject the question named is decisive. An irrigation question answered
+            # from the storage chunks is worse than saying the files do not cover watering,
+            # so a crop with nothing on this axis returns no evidence at all.
             on_axis = [item for item in results if item.get("axis") in intended_axes]
-            if on_axis:
-                if len(on_axis) < 2:
-                    rest = sorted(
-                        (item for item in results if item not in on_axis),
-                        key=lambda item: item["score"],
-                        reverse=True,
-                    )
-                    on_axis = on_axis + rest[: 2 - len(on_axis)]
-                results = on_axis
+            results = on_axis
 
         results.sort(key=lambda item: item["score"], reverse=True)
         return results[:top_k]

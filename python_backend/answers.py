@@ -228,6 +228,40 @@ def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: s
     return f"{body}\n\n{note}" if body else note
 
 
+# What the answer says when the files hold nothing on the subject the question asked about:
+# the crop is covered, this axis is not. Naming the subject keeps it honest without
+# answering from a different one.
+AXIS_NAMES = {
+    "irrigation": {"ar": "الري", "en": "irrigation", "de": "zur Bewässerung"},
+    "fertilization": {"ar": "التسميد", "en": "fertilising", "de": "zur Düngung"},
+    "pest_control": {"ar": "المكافحة والأمراض", "en": "pest control and diseases", "de": "zu Pflanzenschutz und Krankheiten"},
+    "harvest": {"ar": "الحصاد", "en": "harvesting", "de": "zur Ernte"},
+    "post_harvest": {"ar": "ما بعد الحصاد والتخزين", "en": "post-harvest and storage", "de": "zu Nachernte und Lagerung"},
+    "seeds": {"ar": "البذور والشتلات", "en": "seeds and seedlings", "de": "zu Saatgut und Jungpflanzen"},
+    "environment": {"ar": "الاحتياجات البيئية والتربة", "en": "growing conditions and soil", "de": "zu Standort und Boden"},
+    "overview": {"ar": "المعلومات العامة", "en": "the general record", "de": "zu den allgemeinen Angaben"},
+    "services": {"ar": "خدمات الجمعية", "en": "association services", "de": "zu Verbandsleistungen"},
+    "education": {"ar": "الإرشاد والتعليم", "en": "guidance and training", "de": "zu Beratung und Schulung"},
+}
+
+AXIS_GAP = {
+    "ar": "مفيش في أدلة الجمعية تفاصيل كافية عن {axis} لمحصول {crop}. الأفضل إنك تكلم مهندس من الجمعية.",
+    "en": "The association's guidance has no details on {axis} for {crop}. Best to talk to an association engineer.",
+    "de": "Die Leitfäden des Verbands enthalten keine Einzelheiten {axis} für {crop}. Am besten sprichst du mit einem Ingenieur des Verbands.",
+}
+
+
+def axis_gap_answer(axes: list[str], language: str = "ar", crop: str = "") -> str:
+    """The honest reply when the crop is known but the subject asked about is not covered."""
+    lang = language if language in AXIS_GAP else "ar"
+    names = [AXIS_NAMES.get(axis, {}).get(lang, axis) for axis in (axes or []) if axis]
+    subject = " و ".join(names[:2]) if lang == "ar" else (", ".join(names[:2]) or names[0])
+    subject = subject or AXIS_NAMES["irrigation"][lang]
+    if not crop:
+        crop = {"ar": "ده", "en": "this crop", "de": "diese Kultur"}[lang]
+    return AXIS_GAP[lang].format(axis=subject, crop=crop)
+
+
 def finalize_answer(
     raw_answer: str,
     hits: list[dict[str, Any]],

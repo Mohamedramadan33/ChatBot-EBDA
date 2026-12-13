@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .admin_dashboard import aggregate, render_csv, render_dashboard
 from . import demo_data, organic_guard
 from .answers import (
+    axis_gap_answer,
     for_speech,
     engineer_closing,
     engineer_phone,
@@ -725,6 +726,10 @@ async def _run_advisor_turn_arabic(
     else:
         query = VISION_QUERY_PLACEHOLDER
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
+    # The subject the farmer named is decisive: when the crop has nothing on that subject,
+    # the answer says so instead of answering from a different subject.
+    asked_axes = detect_axes(search_text or text) if (search_text or text) else []
+    axis_gap = bool(asked_axes) and not retrieved
     about_association = bool(text) and (mentions_association(text) or mentions_association(search_text))
     if about_association and not any(hit.get("crop") for hit in retrieved):
         # "What is the association / how do I join": answer from its own description.
@@ -748,7 +753,12 @@ async def _run_advisor_turn_arabic(
         image_parts.append(types.Part.from_bytes(data=attachment_bytes, mime_type=image_mime))
         prompt += vision_prompt_suffix(image_mime)
 
-    raw_answer = _generate_answer(prompt, history, image_parts)
+    if axis_gap:
+        raw_answer = axis_gap_answer(
+            asked_axes, language, crop_hint or ", ".join(rag_pipeline.detect_crops(text) or [])
+        )
+    else:
+        raw_answer = _generate_answer(prompt, history, image_parts)
     if not raw_answer:
         raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved)
 
