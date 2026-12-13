@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -38,6 +39,8 @@ from .evidence_gate import check as check_evidence_gate
 from .chunk_store import ChunkStore
 from .chunking import Chunk, chunks_for_directory, chunks_for_file
 from .config import settings
+
+logger = logging.getLogger("agripulse")
 from .lexical import LexicalIndex
 from .text_normalize import strip_definite_article, tokenize
 
@@ -277,10 +280,41 @@ class AgronomyRAGPipeline:
                 pass
 
     def _rebuild_vectors(self, chunks: Iterable[Chunk]) -> None:
-        if not self.vector_enabled:
+        """Bring the vector index in line with the chunks, embedding only what changed.
+
+        A chunk's id is a hash of its source, section and text, so an id already in the
+        collection already has the right embedding. Re-embedding all ~1000 chunks on every
+        start used up the free embedding quota (1000 requests a day) in a few restarts.
+        """
+        if not self.vector_enabled or self.collection is None:
             return
-        self.reset_vectors()
-        self._upsert_vectors(chunks)
+        items = list(chunks)
+        wanted = {chunk.id: chunk for chunk in items}
+        try:
+            existing = set(self.collection.get(include=[])["ids"])
+        except Exception:
+            self.reset_vectors()
+            self._upsert_vectors(items)
+            return
+        stale = sorted(existing - set(wanted))
+        if stale:
+            try:
+                self.collection.delete(ids=stale)
+            except Exception as exc:
+                logger.warning("Could not drop %s stale vectors: %s", len(stale), exc)
+        kept = [wanted[chunk_id] for chunk_id in wanted if chunk_id in existing]
+        if kept:
+            try:
+                # Metadata only: no new embedding is computed for these.
+                self.collection.update(
+                    ids=[chunk.id for chunk in kept],
+                    metadatas=[_sanitize_metadata(chunk.metadata) for chunk in kept],
+                )
+            except Exception as exc:
+                logger.warning("Could not refresh vector metadata: %s", exc)
+        fresh = [chunk for chunk_id, chunk in wanted.items() if chunk_id not in existing]
+        logger.info("Vectors: %s kept, %s new, %s removed", len(kept), len(fresh), len(stale))
+        self._upsert_vectors(fresh)
 
     def _upsert_vectors(self, chunks: Iterable[Chunk]) -> None:
         if not self.vector_enabled or self.collection is None:
