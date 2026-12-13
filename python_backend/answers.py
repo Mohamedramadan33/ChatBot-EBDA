@@ -30,6 +30,11 @@ SOURCES_HEADER = "المصادر من ملفات الجمعية:"
 
 MAX_CITED_SOURCES = 3
 
+# One line to flip: the source list is internal. The farmer gets the answer on its own; the
+# citation lines still travel in the finalized turn and the chunk store logs them for the
+# dashboard, so traceability does not depend on the visible text.
+SOURCES_IN_ANSWER = os.environ.get("SHOW_SOURCES_IN_ANSWER", "0").strip() in {"1", "true", "yes"}
+
 # Plain text, digits only: on WhatsApp and Messenger a bare number is tappable and copyable
 # on its own, and a link or a button is more than the message needs.
 CLOSING_WITH_PHONE = {
@@ -214,10 +219,10 @@ def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: s
         return answer
     body = "\n".join(kept).strip()
     note = {
-        "ar": "الأرقام اللي الملفات مش مغطياها اتشالت، والنقطة دي محتاجة مهندس من الجمعية.",
-        "en": "Figures the files do not cover were removed; this point needs an association engineer.",
-        "de": "Zahlen, die die Dateien nicht abdecken, wurden entfernt; dieser Punkt braucht einen Berater des Verbands.",
-    }.get(language, "Figures the files do not cover were removed.")
+        "ar": "الأرقام اللي مش متأكدين منها اتشالت، والنقطة دي محتاجة مهندس من الجمعية.",
+        "en": "Figures we cannot back up were removed; this point needs an association engineer.",
+        "de": "Zahlen, die wir nicht belegen können, wurden entfernt; dieser Punkt braucht einen Berater des Verbands.",
+    }.get(language, "Figures we cannot back up were removed.")
     return f"{body}\n\n{note}" if body else note
 
 
@@ -252,7 +257,7 @@ def finalize_answer(
         }
 
     sources_block = build_sources_block(hits, language=lang)
-    if sources_block:
+    if sources_block and SOURCES_IN_ANSWER:
         answer = f"{answer}{sources_block}"
     return {
         "answer": answer,

@@ -252,9 +252,9 @@ FEEDBACK_ACK = {
 }
 
 FEEDBACK_NO_ANSWER = {
-    "ar": "مفيش إجابة قبل كده عشان أقيّمها. اسأل سؤالك الأول وأنا أجاوبك من ملفات الجمعية.",
-    "en": "There is no earlier answer to rate yet. Ask your question first and I will answer from the association's files.",
-    "de": "Es gibt noch keine frühere Antwort zum Bewerten. Stell zuerst deine Frage, dann antworte ich aus den Dateien des Verbands.",
+    "ar": "مفيش إجابة قبل كده عشان أقيّمها. اسأل سؤالك الأول وأنا أجاوبك.",
+    "en": "There is no earlier answer to rate yet. Ask your question first and I will answer it.",
+    "de": "Es gibt noch keine frühere Antwort zum Bewerten. Stell zuerst deine Frage, dann antworte ich.",
 }
 
 _HELPFUL = {

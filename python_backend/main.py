@@ -26,6 +26,7 @@ from .answers import (
     should_close,
     with_engineer_closing,
 )
+from .answers import SOURCES_IN_ANSWER
 from .i18n import (
     DEMO_LABEL,
     EMPTY_MESSAGE,
@@ -102,7 +103,6 @@ MAX_HISTORY_TURNS = 8
 # verifies the signature and de-duplicates, answers 200, and does the work afterwards.
 # Off by default, so the synchronous behaviour (and the tests that assert it) is unchanged.
 FAST_ACK = os.environ.get("WEBHOOK_FAST_ACK", "").strip().lower() in {"1", "true", "yes", "on"}
-EXTRACTIVE_PREFIX = "من ملفات الجمعية (مقتطف بدون موديل توليد):"
 
 
 def _build_genai_client() -> genai.Client | None:
@@ -369,8 +369,7 @@ def _extractive_answer(hits: list[dict[str, Any]]) -> str:
     """Answer without a model: quote the best chunk and let the citation layer label it."""
     if not hits:
         return ""
-    best = hits[0]
-    return f"{EXTRACTIVE_PREFIX}\n{best.get('text', '').strip()}"
+    return str(hits[0].get("text", "")).strip()
 
 
 def _escalation_details(session: dict[str, Any], text: str) -> tuple[str, str]:
@@ -849,7 +848,7 @@ async def _run_advisor_turn_arabic(
 
     # A voice note cannot carry a sources line or the demo label, so the spoken part is the
     # answer itself and those two go out underneath it as one short text message.
-    footer_parts = [finalized["sources_block"].strip()]
+    footer_parts = [finalized["sources_block"].strip() if SOURCES_IN_ANSWER else ""]
     if should_close(finalized["has_evidence"], escalated):
         footer_parts.append(engineer_closing(language))
     if label_enabled():

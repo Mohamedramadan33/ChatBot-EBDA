@@ -33,6 +33,7 @@ from fastapi import FastAPI
 from PIL import Image
 
 from python_backend import main as backend
+from python_backend.answer_surface import for_farmer
 from python_backend.config import settings
 from python_backend.main import (
     VOICE_NOTE_UNREADABLE,
@@ -59,7 +60,7 @@ SKINS: dict[str, dict[str, Any]] = {
     "whatsapp": {
         "channel": "whatsapp",
         "app_name": "EBDA — المستشار الزراعي",
-        "app_sub": "متصل الآن · ردود من ملفات الجمعية",
+        "app_sub": "متصل الآن · مرشد الزراعة العضوية",
         "header_bg": "linear-gradient(180deg,#075E54 0%,#128C7E 100%)",
         "chat_bg": "#ECE5DD",
         "user_bg": "#DCF8C6",
@@ -265,7 +266,8 @@ async def send_turn(
     attachment_note = "📄 ملف مرفق" if image_mime == "application/pdf" else "📷 صورة نبات مرفقة"
     shown = ("🎤 " + text) if voice_note else text
     history.append({"role": "user", "content": shown or attachment_note})
-    answer = str(turn.get("answer") or "")
+    # The farmer never sees a source list or a file name: the association is the speaker.
+    answer = for_farmer(str(turn.get("answer") or ""))
     history.append({"role": "assistant", "content": answer})
     voice_path = await _voice_file(str(turn.get("spoken_text") or answer), turn.get("language", "ar")) if should_reply_with_voice(bool(speak)) else None
     return render_chat(skin_key, history), history, "", session_id, voice_path
@@ -332,14 +334,14 @@ def mode_banner() -> str:
         return (
             '<div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;'
             'border-radius:12px;padding:10px 14px;font-size:13px;direction:rtl;text-align:right">'
-            "✅ <b>مفتاح Gemini مُهيّأ</b> — الردود مولّدة من ملفات الجمعية، والمصادر تُبنى في الكود لا في النموذج."
+            "✅ <b>مفتاح Gemini مُهيّأ</b> — الردود مولّدة من أدلة الجمعية، والمصادر بتتسجل في اللوج مش في الرد."
             "</div>"
         )
     return (
         '<div style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;'
         'border-radius:12px;padding:10px 14px;font-size:13px;direction:rtl;text-align:right">'
-        "ℹ️ <b>بدون مفتاح Gemini</b> — الردود مقتبسة من ملفات الجمعية نفسها مع ذكر المصدر، "
-        "والسؤال اللي مفيش له سجل في الملفات بيُرفض بوضوح بدل ما يتألف. الإجابة بتتحسن لو اتضاف مفتاح."
+        "ℹ️ <b>بدون مفتاح Gemini</b> — الردود مقتبسة من أدلة الجمعية نفسها، "
+        "والسؤال اللي مش عندنا بيُرفض بوضوح بدل ما يتألف. الإجابة بتتحسن لو اتضاف مفتاح."
         "</div>"
     )
 
@@ -417,7 +419,7 @@ def build_ui() -> gr.Blocks:
             "🌿 المستشار الزراعي الذكي — الجمعية المصرية للزراعة الحيوية (EBDA)</div>"
             '<div style="font-size:13px;color:#475569;margin-top:4px">'
             "نفس المحرك في كل قناة: واتساب، ماسنجر، والموقع. اسأل بحرية عن محصول، ري، تسميد، مكافحة، "
-            "أو ارفع صورة ورقة نبات، أو سجّل سؤالك بصوتك — والإجابة دايمًا من ملفات الجمعية مع المصدر.</div></div>"
+            "أو ارفع صورة ورقة نبات، أو سجّل سؤالك بصوتك — والإجابة دايمًا من الجمعية.</div></div>"
         )
         gr.HTML(mode_banner())
         with gr.Row(equal_height=False):
