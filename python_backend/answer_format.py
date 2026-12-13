@@ -115,11 +115,25 @@ _LATIN_OR_NUMBER = re.compile(r"[A-Za-z][A-Za-z0-9.\-–_]*|[0-9][0-9.,%/:\-–]
 LRI, PDI = "\u2066", "\u2069"
 
 
+_URL = re.compile(r"https?://\S+")
+
+
 def isolate_runs(line: str) -> str:
-    """Keep figures and Latin names in their own order inside an Arabic line."""
+    """Keep figures and Latin names in their own order inside an Arabic line.
+
+    A URL is left exactly as written: the card renderer matches it, and a broken link is worse
+    than a reordered figure.
+    """
     if not line:
         return line
-    return _LATIN_OR_NUMBER.sub(lambda m: f"{LRI}{m.group(0)}{PDI}", line)
+    pieces: list[str] = []
+    last = 0
+    for match in _URL.finditer(line):
+        pieces.append(_LATIN_OR_NUMBER.sub(lambda m: f"{LRI}{m.group(0)}{PDI}", line[last:match.start()]))
+        pieces.append(match.group(0))
+        last = match.end()
+    pieces.append(_LATIN_OR_NUMBER.sub(lambda m: f"{LRI}{m.group(0)}{PDI}", line[last:]))
+    return "".join(pieces)
 
 
 def format_answer(text: str, language: str = "ar") -> str:

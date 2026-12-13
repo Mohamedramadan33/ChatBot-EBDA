@@ -462,15 +462,30 @@ class AgronomyRAGPipeline:
         A video row carries the crop in its topic, not in the crop field, so the crop filter
         that scopes the text retrievers would drop every one of them.
         """
-        words = [w for w in tokenize(query, drop_stopwords=True) if len(w) > 2]
+        generic = {
+            "زراعه", "زراعة", "فيديو", "فيديوهات", "فديو", "مقطع", "طريقه", "طريقة", "عن",
+            "ازاي", "إزاي", "كيف", "video", "videos", "watch", "clip", "youtube",
+        }
+        words = [
+            w for w in tokenize(query, drop_stopwords=True) if len(w) > 2 and w not in generic
+        ]
         if not words:
             return []
         scored: list[tuple[int, dict[str, Any]]] = []
         for chunk in self.chunks:
             if chunk.get("doc_kind") != "video":
                 continue
-            haystack = f"{chunk.get('text', '')} {chunk.get('crop', '')} {chunk.get('axis_label', '')}"
-            haystack = haystack + " " + str(chunk.get("metadata", {}).get("video_title", ""))
+            # The title and the topic carry the crop; the summary text is too loose and
+            # matches any video that happens to mention farming.
+            metadata = chunk.get("metadata", {})
+            haystack = " ".join(
+                [
+                    str(chunk.get("crop", "")),
+                    str(chunk.get("axis_label", "")),
+                    str(metadata.get("video_title", "")),
+                    str(metadata.get("video_topic", "")),
+                ]
+            )
             score = sum(1 for word in words if word in haystack)
             if score:
                 metadata = chunk.get("metadata", {})
