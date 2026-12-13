@@ -53,6 +53,15 @@ class BannedInput:
 # top-dressing, a broad-spectrum herbicide, a contact insecticide, a fumigant.
 BANNED_INPUTS: tuple[BannedInput, ...] = (
     BannedInput(
+        "synthetic_product_name",
+        (
+            "ماكس جروث", "ماكس جرو", "max grow", "maxgrow",
+            "كبوسان", "kaposan", "بوتاسان", "botasan",
+            "ليكيوسال", "ليكيوسال", "licorice extract 40", "licorice extract",
+        ),
+        "commercial synthetic product",
+    ),
+    BannedInput(
         "synthetic_adjuvant",
         (
             "أجرسيون", "اجرسيون", "أجريسيون", "اجريسيون", "أجرسيوم", "اجرسيوم",
