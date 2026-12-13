@@ -762,6 +762,18 @@ async def _run_advisor_turn_arabic(
     if not raw_answer:
         raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved)
 
+    # A video request always gets its cards: the link comes from the chunk's own metadata, not
+    # from the model remembering to write one.
+    if rag_pipeline.asks_for_video(query):
+        video_links = [
+            hit for hit in retrieved if hit.get("doc_kind") == "video" and hit.get("video_url")
+        ][:2]
+        if video_links:
+            cards = "\n".join(
+                f"{hit.get('video_title') or 'فيديو يوتيوب'} {hit['video_url']}" for hit in video_links
+            )
+            raw_answer = f"{raw_answer}\n\n{cards}"
+
     # A case the model judges to be beyond organic control: the marker it was told to write
     # is the decision. It never reaches the farmer, and the same handoff path as a request
     # for a person carries it, with the crop and the governorate when we know them.

@@ -45,6 +45,20 @@ from .text_normalize import strip_definite_article, tokenize
 
 RRF_K = 60
 
+# "A video about tomato growing": the farmer wants to watch, not to read. Video chunks carry
+# their own title and link, and they are the answer even when their axis is not the one the
+# question's other words name.
+_VIDEO_WORDS = (
+    "فيديو", "فيديوهات", "فديو", "مقطع", "مقاطع", "مرئي", "يوتيوب", "اتفرج", "شوف", "أشوف",
+    "video", "videos", "youtube", "clip", "watch",
+    "anschauen", "video ansehen", "schauen", "video ansehen",
+)
+
+
+def asks_for_video(text: str) -> bool:
+    low = (text or "").lower()
+    return any(word in low for word in _VIDEO_WORDS)
+
 # How much each kind of chunk counts when the ranked lists are fused. A YouTube summary
 # mentioning a pest is not the association's documented pest-control guidance for a crop,
 # so it should not outrank the crop's own axis record.
@@ -473,6 +487,7 @@ class AgronomyRAGPipeline:
             # Nothing to retrieve: the question is outside what these files cover.
             return []
 
+        wants_video = asks_for_video(query)
         intended_axes = set(gate.axes)
         intended_crops = set(detected_crops)
 
@@ -621,6 +636,9 @@ class AgronomyRAGPipeline:
             if intended_crops and item.get("crop") in intended_crops:
                 item["score"] += CROP_INTENT_BONUS
                 item["crop_intent"] = True
+            if wants_video and item.get("doc_kind") == "video":
+                item["score"] += 0.5
+                item["video_intent"] = True
             if intended_axes and item.get("axis") in intended_axes:
                 item["score"] += AXIS_INTENT_BONUS
                 item["axis_intent"] = True
@@ -639,7 +657,7 @@ class AgronomyRAGPipeline:
                 # about, its own chunks still answer better than an empty reply.
                 results = same_crop
 
-        if intended_axes:
+        if intended_axes and not wants_video:
             # The subject the question named is decisive. An irrigation question answered
             # from the storage chunks is worse than saying the files do not cover watering,
             # so a crop with nothing on this axis returns no evidence at all.
