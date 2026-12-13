@@ -33,7 +33,6 @@ from fastapi import FastAPI
 from PIL import Image
 
 from python_backend import main as backend
-from python_backend.answer_surface import for_farmer
 from python_backend.config import settings
 from python_backend.main import (
     VOICE_NOTE_UNREADABLE,
@@ -266,8 +265,7 @@ async def send_turn(
     attachment_note = "📄 ملف مرفق" if image_mime == "application/pdf" else "📷 صورة نبات مرفقة"
     shown = ("🎤 " + text) if voice_note else text
     history.append({"role": "user", "content": shown or attachment_note})
-    # The farmer never sees a source list or a file name: the association is the speaker.
-    answer = for_farmer(str(turn.get("answer") or ""))
+    answer = str(turn.get("answer") or "")
     history.append({"role": "assistant", "content": answer})
     voice_path = await _voice_file(str(turn.get("spoken_text") or answer), turn.get("language", "ar")) if should_reply_with_voice(bool(speak)) else None
     return render_chat(skin_key, history), history, "", session_id, voice_path

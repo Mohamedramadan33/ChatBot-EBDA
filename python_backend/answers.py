@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from . import i18n
+from .answer_surface import for_farmer
 
 # One line to flip: True closes every answer with the engineer line, not only the ungrounded
 # ones and the escalations.
@@ -250,7 +251,7 @@ def finalize_answer(
         if not answer:
             answer = EMPTY_ANSWER[lang]
         return {
-            "answer": answer,
+            "answer": for_farmer(answer),
             "has_evidence": False,
             "citations": [],
             "sources_block": "",
@@ -260,7 +261,7 @@ def finalize_answer(
     if sources_block and SOURCES_IN_ANSWER:
         answer = f"{answer}{sources_block}"
     return {
-        "answer": answer,
+        "answer": for_farmer(answer),
         "has_evidence": True,
         "citations": citation_lines(hits, limit=10),
         "sources_block": sources_block,

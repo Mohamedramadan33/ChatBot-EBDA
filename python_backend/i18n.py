@@ -30,7 +30,7 @@ _GERMAN_CHARS = re.compile(r"[äöüßÄÖÜ]")
 
 # The label the demo build must carry on every channel, in the language of the answer.
 DEMO_LABEL = {
-    "ar": "نسخة عرض — الردود من بيانات تجريبية، مش من ملفات الجمعية الحقيقية.",
+    "ar": "نسخة عرض — الردود من بيانات تجريبية، مش من بيانات الجمعية الحقيقية.",
     "en": "Demo build — answers come from synthetic demo data, not the association's real records.",
     "de": "Demo-Version — Antworten stammen aus synthetischen Demo-Daten, nicht aus den echten Aufzeichnungen des Verbands.",
 }
@@ -134,13 +134,13 @@ _GERMAN_MARKERS = (
 
 MESSAGES: dict[str, dict[str, str]] = {
     "no_evidence_notice": {
-        "ar": "مفيش في ملفات الجمعية سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من ملفات الجمعية.",
-        "en": "The association's files have no record covering this question, so the answer below is general advice, not the association's guidance.",
+        "ar": "مفيش عندنا سجل يغطي السؤال ده، فالإجابة اللي تحت إجابة عامة ومش من أدلة الجمعية.",
+        "en": "We have no record covering this question, so the answer below is general advice, not the association's guidance.",
         "de": "Die Unterlagen des Verbands enthalten keinen Eintrag zu dieser Frage. Die folgende Antwort ist ein allgemeiner Hinweis, keine Empfehlung des Verbands.",
     },
     "general_advice_label": {
-        "ar": "إجابة عامة (مش من ملفات الجمعية)",
-        "en": "General advice (not from the association's files)",
+        "ar": "إجابة عامة (مش من أدلة الجمعية)",
+        "en": "General advice (not the association's guidance)",
         "de": "Allgemeiner Hinweis (nicht aus den Unterlagen des Verbands)",
     },
     "sources_header": {
@@ -166,13 +166,13 @@ MESSAGES: dict[str, dict[str, str]] = {
     "menu": {
         "ar": (
             "تحت أمرك. تقدر تسألني سؤالك الزراعي مباشرة باللي انت عايزه، أو تختار من دول:\n"
-            "• اكتب اسم المحصول والمشكلة، وأنا أدور في ملفات الجمعية وأرد عليك بالمصدر.\n"
+            "• اكتب اسم المحصول والمشكلة، وأنا أدور في أدلة الجمعية وأرد عليك.\n"
             "• اكتب «تسجيل» لو عايز تسجل في الجمعية.\n"
             "• اكتب «الأسئلة الشائعة» لو عايز أهم أسئلة الزراعة العضوية."
         ),
         "en": (
             "Happy to help. Ask your farming question directly, or:\n"
-            "• Write the crop and the problem, and I will search the association's files and answer with the source.\n"
+            "• Write the crop and the problem, and I will search the association's guidance and answer.\n"
             "• Type “register” to register with the association.\n"
             "• Ask “what is the association?” to learn about EBDA."
         ),
