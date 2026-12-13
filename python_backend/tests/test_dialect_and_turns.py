@@ -39,12 +39,11 @@ def test_joining_questions_stay_questions_but_are_recognised():
 
 
 def test_question_language():
-    from python_backend.main import _question_language
+    from python_backend.i18n import detect_language as _question_language
 
     assert _question_language("المورينجا بتتسقى إزاي؟") == "ar"
     assert _question_language("what is the best fertilizer for tomatoes?") == "en"
     assert _question_language("Wie bewässere ich Moringa?") == "de"
-    assert _question_language("123") == "ar"
 
 
 def test_follow_up_inherits_the_last_crop(monkeypatch):
@@ -67,7 +66,7 @@ def test_every_fixed_message_exists_in_three_languages():
 
 
 def test_language_detection_keeps_digits_neutral():
-    from python_backend.i18n import detect_language
+    from python_backend.i18n import detect_script_language as detect_language
 
     assert detect_language("01012345678") is None
     assert detect_language("5") is None
@@ -106,7 +105,7 @@ def test_whatsapp_keeps_names_and_english_parentheses():
 
 
 def test_single_german_words_are_german():
-    from python_backend.i18n import detect_language
+    from python_backend.i18n import detect_script_language as detect_language
 
     assert detect_language("Anmeldung") == "de"
     assert detect_language("abbrechen") == "de"

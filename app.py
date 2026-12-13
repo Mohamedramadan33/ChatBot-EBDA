@@ -267,7 +267,7 @@ async def send_turn(
     history.append({"role": "user", "content": shown or attachment_note})
     answer = str(turn.get("answer") or "")
     history.append({"role": "assistant", "content": answer})
-    voice_path = await _voice_file(answer, turn.get("language", "ar")) if should_reply_with_voice(bool(speak)) else None
+    voice_path = await _voice_file(str(turn.get("spoken_text") or answer), turn.get("language", "ar")) if should_reply_with_voice(bool(speak)) else None
     return render_chat(skin_key, history), history, "", session_id, voice_path
 
 
@@ -287,7 +287,7 @@ async def send_voice(
     transcript = await transcribe_audio(raw, mime or "audio/wav")
     if not transcript:
         history.append({"role": "user", "content": "🎤 رسالة صوتية"})
-        history.append({"role": "assistant", "content": VOICE_NOTE_UNREADABLE})
+        history.append({"role": "assistant", "content": VOICE_NOTE_UNREADABLE["ar"]})
         return render_chat(skin_key, history), history, "", session_id, None
     # A voice note is answered with voice too (VOICE_REPLIES=auto).
     return await send_turn(skin_key, transcript, None, history, session_id, speak=True, voice_note=True)

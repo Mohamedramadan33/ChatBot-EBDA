@@ -727,16 +727,16 @@
   "en": "Crop Problem?",
   "de": "Ernteproblem?"
  },
- "🇪🇬 العربية (Arabic)": {
-  "en": "🇪🇬 Arabic",
-  "de": "🇪🇬 Arabisch"
+ "Change Language / تغيير اللغة": {
+  "en": "Change Language",
+  "de": "Sprache ändern"
  },
- "🌐 Change Language / تغيير اللغة": {
-  "en": "🌐 Change Language",
-  "de": "🌐 Sprache ändern"
+ "العربية (Arabic)": {
+  "en": "العربية (Arabic)",
+  "de": "العربية (Arabisch)"
  },
- "🌐 تغيير اللغة (Language)": {
-  "en": "🌐 Language",
-  "de": "🌐 Sprache"
+ "تغيير اللغة (Language)": {
+  "en": "Language",
+  "de": "Sprache"
  }
 }

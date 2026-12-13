@@ -1,13 +1,124 @@
-"""Fixed bot messages in Arabic, English and German.
+"""Language handling for the three doors (WhatsApp, Messenger, website widget).
 
-The association's files stay in Arabic and retrieval runs in Arabic: a foreign-language
-question is translated before retrieval and the model answers in the farmer's language.
-Everything the bot says in its own voice (notices, headers, registration steps, menus)
-is written here once per language instead of being machine-translated at runtime.
+One advisor, three channels, three languages. The language of a turn is the language of
+the question, detected here, and it decides three things: the language the model is told
+to answer in, the wording of the notices we write ourselves (no-evidence, rate limit), and
+the wording of the demo label that has to appear on every channel.
+
+Detection is deliberately cheap and offline: Arabic script, then German markers, then
+English. A mis-detection costs a label in the wrong language, never a wrong answer.
 """
 from __future__ import annotations
 
+import os
 import re
+
+SUPPORTED = ("ar", "en", "de")
+DEFAULT_LANGUAGE = "ar"
+
+LANGUAGE_NAME = {"ar": "العربية", "en": "English", "de": "Deutsch"}
+
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
+_GERMAN_WORDS = re.compile(
+    r"\b(der|die|das|den|dem|und|ist|sind|wie|was|welche[rsn]?|für|mit|ohne|beste[rsn]?|"
+    r"ein|eine|einen|einem|einer|auf|im|kostet|kosten|kann|können|muss|müssen|soll|sollte|"
+    r"ich|du|nicht|mein|meine|bitte|"
+    r"dünger|zwiebeln|boden|bewässerung|schädling|ernte|anbau|pflanzen|krankheit)\b",
+    re.IGNORECASE,
+)
+_GERMAN_CHARS = re.compile(r"[äöüßÄÖÜ]")
+
+# The label the demo build must carry on every channel, in the language of the answer.
+DEMO_LABEL = {
+    "ar": "نسخة عرض — الردود من بيانات تجريبية، مش من ملفات الجمعية الحقيقية.",
+    "en": "Demo build — answers come from synthetic demo data, not the association's real records.",
+    "de": "Demo-Version — Antworten stammen aus synthetischen Demo-Daten, nicht aus den echten Aufzeichnungen des Verbands.",
+}
+
+# Our own notices, per language. The model's answer is already in the right language.
+SOURCES_HEADER = {
+    "ar": "المصادر من ملفات الجمعية:",
+    "en": "Sources from the association's files:",
+    "de": "Quellen aus den Dateien des Verbands:",
+}
+
+RATE_LIMITED = {
+    "ar": "وصلتني رسايل كتير منك في وقت قصير. استنى شوية وابعت تاني.",
+    "en": "That is a lot of messages in a short time. Please wait a moment and send again.",
+    "de": "Das sind viele Nachrichten in kurzer Zeit. Bitte warte einen Moment und schick es noch einmal.",
+}
+
+EMPTY_MESSAGE = {
+    "ar": "اكتب سؤالك أو ارفع صورة النبات للفحص.",
+    "en": "Type your question or attach a photo of the plant.",
+    "de": "Schreib deine Frage oder häng ein Foto der Pflanze an.",
+}
+
+# The sentence that closes the retrieval prompt. The rest of the prompt stays Arabic; the
+# model is told which language the visible answer has to be in.
+ANSWER_INSTRUCTION = {
+    "ar": (
+        "أجب بالعربية مباشرة في نقاط منظمة ومختصرة مبنية على السجلات أعلاه. "
+        "ولو السجلات مش مغطية السؤال: ممنوع ترفض، أجب من معرفتك العامة إجابة كاملة، وبدون ما تتكلم عن حدودك أو تقول إن ده مش من ملفات الجمعية. "
+        "(إذا كان في السجلات روابط فيديوهات يوتيوب مرتبطة بالسؤال أرفق 1 إلى 2 رابطاً منها في نهاية الرد). "
+        "بدون مقدمات ترحيبية، وبدون ذكر أي سماد كيماوي أو مبيد كيماوي بأي اسم ولا كبديل، وبدون قائمة مصادر من عندك. "
+        "ولو الحالة خارجة عن السيطرة العضوية قول إنها محتاجة مهندس من الجمعية واكتب [[NEEDS_ENGINEER]] في آخر سطر لوحده."
+    ),
+    "en": (
+        "Answer in English only, in short structured points built on the records above. "
+        "If the records do not cover the question, never refuse and never talk about your own limits: answer from your own general knowledge as a person would. "
+        "(If the records hold YouTube links related to the question, add 1-2 of them at the end). "
+        "No greetings, never name a chemical fertiliser or pesticide in any form or as a fallback, and never write your own source list. "
+        "If the case is beyond organic control, say it needs an engineer from the association and end with [[NEEDS_ENGINEER]] on its own line."
+    ),
+    "de": (
+        "Antworte ausschließlich auf Deutsch, in kurzen strukturierten Punkten auf Basis der obigen Einträge. "
+        "Decken die Einträge die Frage nicht ab, lehne nicht ab und sprich nicht über deine Grenzen: antworte aus deinem allgemeinen Wissen, wie ein Mensch es täte. "
+        "(Falls dort passende YouTube-Links stehen, hänge 1-2 am Ende an). "
+        "Keine Begrüßung, nenne niemals einen chemischen Dünger oder ein chemisches Pflanzenschutzmittel, auch nicht als Ausweichlösung, "
+        "und schreibe niemals eine eigene Quellenliste. Ist der Fall organisch nicht beherrschbar, sage, dass ein Ingenieur des Verbands "
+        "nötig ist, und beende die Antwort mit [[NEEDS_ENGINEER]] in einer eigenen Zeile."
+    ),
+}
+
+
+def detect_language(text: str | None) -> str:
+    """Best-effort language of a question: Arabic script, then German, then English."""
+    value = (text or "").strip()
+    if not value:
+        return DEFAULT_LANGUAGE
+    if len(_ARABIC.findall(value)) >= 2:
+        return "ar"
+    if _GERMAN_CHARS.search(value) or len(_GERMAN_WORDS.findall(value)) >= 2:
+        return "de"
+    return "en"
+
+
+def label_enabled() -> bool:
+    return os.environ.get("DEMO_LABEL_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def add_demo_label(text: str, language: str | None = None) -> str:
+    """Append the demo label once, in the language of the text itself."""
+    body = (text or "").strip()
+    if not body or not label_enabled():
+        return body
+    lang = language if language in SUPPORTED else detect_language(body)
+    label = DEMO_LABEL[lang]
+    if label in body:
+        return body
+    return f"{body}\n\n{label}"
+
+
+# ===========================================================================
+# Fixed bot messages and choice buttons in ar / en / de
+#
+# The association's files stay in Arabic and retrieval runs in Arabic. Everything the
+# bot says in its own voice (registration steps, thanks, menus, button titles) is written
+# here once per language instead of being machine-translated at runtime.
+# ===========================================================================
+import json as _json
+from pathlib import Path as _Path
 
 LANGUAGES = ("ar", "en", "de")
 
@@ -48,9 +159,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "de": "Um sich jetzt beim Verband anzumelden, schreiben Sie „Anmeldung“ und ich nehme Ihre Angaben Schritt für Schritt auf.",
     },
     "thanks": {
-        "ar": "العفو، تحت أمرك في أي وقت 🌿 لو عندك أي سؤال تاني عن زرعتك ابعتهولي.",
-        "en": "You're welcome 🌿 Send me any other question about your crops whenever you like.",
-        "de": "Gern geschehen 🌿 Schicken Sie mir jederzeit weitere Fragen zu Ihren Kulturen.",
+        "ar": "العفو، تحت أمرك في أي وقت. لو عندك أي سؤال تاني عن زرعتك ابعتهولي.",
+        "en": "You're welcome. Send me any other question about your crops whenever you like.",
+        "de": "Gern geschehen. Schicken Sie mir jederzeit weitere Fragen zu Ihren Kulturen.",
     },
     "menu": {
         "ar": (
@@ -155,9 +266,10 @@ def t(key: str, language: str = "ar", **values: object) -> str:
     return text.format(**values) if values else text
 
 
-def detect_language(text: str) -> str | None:
-    """"ar", "en" or "de" from the script and a few German markers; None when the
-    message has no letters (a phone number, an area), so the session keeps its language."""
+def detect_script_language(text: str) -> str | None:
+    """Like detect_language, but None when the message has no letters at all (a phone
+    number, an area), so a session keeps its language instead of falling back to Arabic.
+    Single German words a farmer may send on their own ("Anmeldung") count as German."""
     if not text:
         return None
     if _ARABIC_LETTERS.search(text):
@@ -165,7 +277,9 @@ def detect_language(text: str) -> str | None:
     if not _LATIN_LETTERS.search(text):
         return None
     lowered = f" {text.lower()} "
-    return "de" if any(marker in lowered for marker in _GERMAN_MARKERS) else "en"
+    if any(marker in lowered for marker in _GERMAN_MARKERS):
+        return "de"
+    return detect_language(text)
 
 
 # ---------------------------------------------------------------------------
@@ -176,8 +290,6 @@ def detect_language(text: str) -> str | None:
 # once with Gemini from every label the flow engine can show and is meant to be reviewed
 # and edited by hand: a label missing from it is shown in Arabic.
 # ---------------------------------------------------------------------------
-import json as _json
-from pathlib import Path as _Path
 
 _LABELS_FILE = _Path(__file__).with_name("flow_labels_i18n.json")
 try:
@@ -243,7 +355,7 @@ def label_title(label: str, language: str = "ar") -> str:
     if _ARABIC_LETTERS.search(label or ""):
         # The flow engine's English/German main menu has no Arabic id of its own.
         for foreign, arabic in _menu_pairs():
-            if arabic == label and detect_language(foreign) == language:
+            if arabic == label and detect_script_language(foreign) == language:
                 return foreign
     return label
 
