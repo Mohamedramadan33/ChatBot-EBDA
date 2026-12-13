@@ -19,8 +19,9 @@ VISION_DIAGNOSIS_SECTION = (
     "افحص الصورة كخبير زراعة عضوية وأمراض نبات، وأجب مباشرة بدون تحية:\n"
     "1) اسم النبات أو الآفة أو المحتوى المصور.\n"
     "2) التشخيص والأعراض المرئية بدقة.\n"
-    "3) الحل والعلاج العضوي 100% فقط (مثل زيت النيم 5 سم/لتر + صابون بوتاسي، باسيلس Bt، "
-    "ترايكوديرما، كبريت ميكروني، شاي كمبوست) مع منع الكيماويات نهائياً."
+    "3) الحل والعلاج العضوي 100% فقط، ومن السجلات المسترجعة أعلاه لو فيها علاج للمشكلة دي "
+    "(بنفس المعدلات المكتوبة فيها)، مع منع الكيماويات نهائياً. "
+    "لو الصورة مش واضحة أو مش نبات، اطلب صورة أقرب للورقة أو الثمرة المصابة في ضوء النهار."
 )
 
 VISION_FALLBACK_ANSWER = (
@@ -53,8 +54,28 @@ VISION_CAVEAT = {
 }
 
 
-def vision_prompt_suffix() -> str:
-    """The instruction appended to a turn's prompt when an image is attached."""
+DOCUMENT_READING_SECTION = (
+    "\n\n[ملف مرفق]:\n"
+    "اقرأ الملف المرفق (غالباً تحليل تربة أو مياه أو شهادة أو تقرير معمل). "
+    "لخّص أهم القيم اللي فيه، وقول إيه منها طبيعي وإيه محتاج تدخل، "
+    "واقترح التدخل العضوي من السجلات المسترجعة أعلاه بس. "
+    "لو الملف مش زراعي، قول ده بوضوح في جملة واحدة."
+)
+
+# What the identification step must return before retrieval runs.
+IDENTIFY_PROMPT = (
+    "Look at this farmer's photo (or document). Reply with ONE short Arabic line, no extra words, "
+    "in the form: المحصول: <crop name in Arabic or غير واضح> | المشكلة: <the visible problem in "
+    "Arabic: pest, disease, deficiency, or سليم> | المحور: <مكافحة or تسميد or ري or حصاد or تربة>. "
+    "If it is a soil or water lab report, reply: تحليل تربة | المشاكل: <the out-of-range findings in "
+    "Arabic farming words, e.g. ملوحة عالية، قلوية، مادة عضوية منخفضة، نقص نيتروجين> | المحور: التربة الري التسميد."
+)
+
+
+def vision_prompt_suffix(mime_type: str = "image/jpeg") -> str:
+    """The instruction appended to a turn's prompt when an image or document is attached."""
+    if (mime_type or "").startswith("application/pdf"):
+        return DOCUMENT_READING_SECTION
     return VISION_DIAGNOSIS_SECTION
 
 

@@ -52,3 +52,9 @@ chunks.db
 !.env.example
 *.pem
 *.key
+
+# Firebase web config carries an API key; keep it local (see firebase-applet-config.example.json)
+firebase-applet-config.json
+
+# Built from DATA_DIR by scripts/buildKnowledge.ts: it holds the association's records.
+public/knowledge-chunks.json

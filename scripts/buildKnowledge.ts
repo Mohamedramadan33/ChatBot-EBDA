@@ -1,3 +1,4 @@
+import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import { loadAllKnowledgeChunks } from "../server/rag/chunking";
@@ -6,7 +7,10 @@ const ROOT = process.cwd();
 const OUT_FILE = path.join(ROOT, "public", "knowledge-chunks.json");
 
 function main() {
-  const chunks = loadAllKnowledgeChunks(path.join(ROOT, "data"));
+  // The association's records live outside the repo (DATA_DIR); the output is a build
+  // artifact, gitignored, so the records never get committed through it.
+  const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, "data");
+  const chunks = loadAllKnowledgeChunks(dataDir);
   const sources = Array.from(new Set(chunks.map((c) => c.source))).sort();
   const crops = Array.from(new Set(chunks.map((c) => c.crop).filter(Boolean))).sort();
 

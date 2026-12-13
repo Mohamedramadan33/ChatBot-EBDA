@@ -26,7 +26,17 @@ from .answers import (
     should_close,
     with_engineer_closing,
 )
-from .i18n import DEMO_LABEL, EMPTY_MESSAGE, RATE_LIMITED, detect_language, label_enabled
+from .i18n import (
+    DEMO_LABEL,
+    EMPTY_MESSAGE,
+    RATE_LIMITED,
+    canonical_label,
+    detect_language,
+    detect_script_language,
+    label_enabled,
+    label_title,
+    t,
+)
 from .rate_limit import key_for, limiter
 from .widget_embed import WIDGET_JS, render_embed_page
 from .channels import (
@@ -40,7 +50,8 @@ from .channels import (
     verify_meta_signature,
     verify_meta_webhook,
 )
-from .config import settings
+from .axis_intent import detect_axes
+from .config import GENERATION_FALLBACK_MODELS, settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
 from .flow_engine import evaluate_flow_turn
 from .handoff import (
@@ -61,9 +72,9 @@ from .persona import (
 )
 from .rag_pipeline import AgronomyRAGPipeline
 from .registration import RegistrationStore
-from .router import menu_text, route_message
+from .router import asks_about_joining, mentions_association, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
-from . import tts
+from . import speech, tts
 from .suggestions import (
     build_suggestions,
     feedback_ack,
@@ -74,6 +85,7 @@ from .suggestions import (
     render_suggestions_block,
 )
 from .vision import (
+    IDENTIFY_PROMPT,
     VISION_FALLBACK_ANSWER,
     VISION_QUERY_PLACEHOLDER,
     vision_caveat,
@@ -118,6 +130,115 @@ registrations = RegistrationStore()
 # Where each conversation is inside the guided flow. The answers themselves are not kept
 # here (the session store owns the transcript); this is only the menu state.
 _flow_states: dict[str, dict[str, Any]] = {}
+# The crop a session last asked about, so "وبتتسمد بإيه؟" after a moringa question is
+# read as a moringa question. In memory, like the flow state.
+_last_crop: dict[str, str] = {}
+
+# The language a session is talking in: set by a message's script, kept across
+# messages with no letters (a phone number, an area) and by the flow's language menu.
+_session_language: dict[str, str] = {}
+# A registration keeps the language it started in: a name typed in Latin letters
+# must not switch an Arabic registration to English halfway through.
+_registration_language: dict[str, str] = {}
+# Chinese/Japanese/Korean characters occasionally leak into generated Arabic
+# (seen live: "ع有机ة"). An answer containing them is regenerated once, then cleaned.
+_CJK = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]+")
+
+
+
+def _is_button_label(text: str) -> bool:
+    """A tapped button sends its Arabic id; that is not the farmer switching to Arabic."""
+    from .flow_engine import MAIN_MENU_SUGGESTIONS_AR
+    from .i18n import FLOW_LABELS
+
+    clean = (text or "").strip()
+    return clean in FLOW_LABELS or clean in MAIN_MENU_SUGGESTIONS_AR or canonical_label(clean) != clean
+
+
+def _turn_language(session_id: str, text: str) -> str:
+    from .flow_engine import LANGUAGE_OPTIONS, detect_selected_language
+
+    if (text or "").strip() in LANGUAGE_OPTIONS:
+        # The language menu: "Deutsch (German)" is German, whatever its letters say.
+        chosen_language = detect_selected_language(text) or "ar"
+        _session_language[session_id] = chosen_language
+        return chosen_language
+    detected = None if _is_button_label(text) and session_id in _session_language else detect_script_language(text)
+    if detected is None:
+        chosen = (_flow_states.get(session_id) or {}).get("language")
+        return _session_language.get(session_id) or (chosen if chosen in ("ar", "en", "de") else "ar")
+    _session_language[session_id] = detected
+    return detected
+
+
+ABOUT_ASSOCIATION_INSTRUCTION = (
+    "\n\n[تعليمات خاصة]: المزارع بيسأل عن الجمعية نفسها أو عن الانضمام ليها. "
+    "عرّف بالجمعية من السجلات أعلاه في 4 إلى 5 نقاط: هي مين واتأسست امتى، "
+    "خدماتها للمزارعين (تسجيل المزارع والتحويل للزراعة الحيوية، التدريب، الاستشارات، "
+    "شهادة ديميتر واقتصاد المحبة)، والشراكة الألمانية المصرية. "
+    "لو سأل عن الانضمام، قول إن أول خطوة هي التسجيل هنا في المحادثة. "
+    "ما تضيفش أي معلومة مش موجودة في السجلات (عناوين، تليفونات، رسوم)."
+)
+
+
+def _translate_query_to_arabic(text: str) -> str:
+    """The files are Arabic: retrieve with an Arabic rendering of a foreign-language question."""
+    if genai_client is None:
+        return text
+    try:
+        response = genai_client.models.generate_content(
+            model=settings.generation_model,
+            contents=(
+                "Translate this farmer's question into Egyptian Arabic, using the usual Arabic "
+                "names of crops, pests and farming practices. Output only the translation.\n\n" + text
+            ),
+        )
+        translated = (response.text or "").strip()
+        return translated or text
+    except Exception as exc:
+        logger.warning("Query translation failed, retrieving with the original text: %s", exc)
+        return text
+
+
+def _identify_attachment(data: bytes, mime_type: str) -> str:
+    """One Arabic line naming the crop and problem in a photo, so retrieval can find the
+    association's own treatment for it instead of answering from the photo alone."""
+    if genai_client is None or not data:
+        return ""
+    for candidate_model in dict.fromkeys((settings.generation_model, *GENERATION_FALLBACK_MODELS)):
+        try:
+            response = genai_client.models.generate_content(
+                model=candidate_model,
+                contents=[
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part.from_bytes(data=data, mime_type=mime_type),
+                            types.Part.from_text(text=IDENTIFY_PROMPT),
+                        ],
+                    )
+                ],
+                config=types.GenerateContentConfig(temperature=0),
+            )
+        except Exception as exc:
+            logger.warning("Attachment identification failed on %s: %s", candidate_model, exc)
+            continue
+        line = (response.text or "").strip().splitlines()
+        if line and not _CJK.search(line[0]):
+            return line[0][:200]
+    return ""
+
+
+def _contextual_query(session_id: str, text: str) -> str:
+    """Carry the last named crop into a follow-up that names an axis but no crop."""
+    crops = rag_pipeline.detect_crops(text)
+    if crops:
+        _last_crop[session_id] = crops[0]
+        return text
+    previous = _last_crop.get(session_id)
+    if previous and detect_axes(text):
+        return f"{previous} {text}"
+    return text
 
 
 @asynccontextmanager
@@ -210,16 +331,12 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
         return ""
     contents = [*history, types.Content(role="user", parts=[*image_parts, types.Part.from_text(text=prompt)])]
     last_error: Exception | None = None
+    cjk_fallback = ""
     # Models retire: gemini-2.5-flash and gemini-2.0-flash now answer 404 for a new key, so
     # the fallbacks are live flash models the key can actually see (client.models.list()).
     # Measured on a real key: gemini-3.8-flash took ~38 s per answer and returned 503 once;
     # gemini-3.5-flash-lite answered the same question in ~1.1 s with the same citations.
-    candidates = (
-        settings.generation_model,
-        "gemini-3.5-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-    )
+    candidates = (settings.generation_model, *GENERATION_FALLBACK_MODELS)
     for candidate_model in dict.fromkeys(candidates):
         try:
             response = genai_client.models.generate_content(
@@ -228,6 +345,10 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
                 config=types.GenerateContentConfig(system_instruction=ADVISOR_SYSTEM_INSTRUCTION),
             )
             text = (response.text or "").strip()
+            if text and _CJK.search(text):
+                logger.warning("Answer from %s contained CJK characters; trying the next model.", candidate_model)
+                cjk_fallback = cjk_fallback or text
+                continue
             if text:
                 GENERATION_ERROR = None
                 return text
@@ -235,6 +356,9 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
             # A rejected key, a quota, a retired model: the turn still has to answer.
             last_error = exc
             logger.warning("Generation failed on %s: %s", candidate_model, exc)
+    if cjk_fallback:
+        GENERATION_ERROR = None
+        return re.sub(r"[ \t]{2,}", " ", _CJK.sub("", cjk_fallback))
     if last_error:
         GENERATION_ERROR = f"{type(last_error).__name__}: {last_error}"[:400]
         logger.error("Generation failed on every candidate model: %s", last_error)
@@ -349,7 +473,88 @@ async def _handoff_turn(
     }
 
 
+_TRANSLATION_CACHE: dict[tuple[str, str], str] = {}
+_TRANSLATION_CACHE_LIMIT = 2000
+
+
+def _translate_for_farmer(text: str, language: str) -> str:
+    """Translate one of the flow engine's fixed Arabic messages for an English or German
+    session. Cached, since the same guide is shown to many farmers; Arabic on failure."""
+    if language not in ("en", "de") or genai_client is None or not text:
+        return text
+    arabic = len(re.findall(r"[\u0600-\u06FF]", text))
+    if arabic <= len(re.findall(r"[A-Za-z]", text)):
+        return text  # already written in a Latin-script language
+    key = (text, language)
+    if key in _TRANSLATION_CACHE:
+        return _TRANSLATION_CACHE[key]
+    target = "English" if language == "en" else "German"
+    translated = ""
+    for candidate_model in dict.fromkeys((settings.generation_model, *GENERATION_FALLBACK_MODELS)):
+        try:
+            response = genai_client.models.generate_content(
+                model=candidate_model,
+                contents=(
+                    f"Translate this message from an Egyptian organic-farming association's chatbot into {target}. "
+                    "Translate faithfully: keep every number, rate, date and unit exactly, keep the bullets, "
+                    "line breaks and *bold* markers, add nothing and leave nothing out. "
+                    "Output only the translation.\n\n" + text
+                ),
+                config=types.GenerateContentConfig(temperature=0),
+            )
+            translated = (response.text or "").strip()
+        except Exception as exc:
+            logger.warning("Flow message translation failed on %s: %s", candidate_model, exc)
+            continue
+        if translated and not _CJK.search(translated):
+            break
+        translated = ""
+    if not translated:
+        return text
+    if len(_TRANSLATION_CACHE) >= _TRANSLATION_CACHE_LIMIT:
+        _TRANSLATION_CACHE.pop(next(iter(_TRANSLATION_CACHE)))
+    _TRANSLATION_CACHE[key] = translated
+    return translated
+
+
 async def run_advisor_turn(
+    session_id: str,
+    user_message: str,
+    channel: str,
+    external_user_id: str,
+    context_patch: dict[str, Any] | None = None,
+    image_base64: str | None = None,
+    image_mime: str = "image/jpeg",
+    present_options: bool = True,
+) -> dict[str, Any]:
+    """One turn, in the farmer's language.
+
+    The turn itself runs in Arabic against the Arabic files. This wrapper adds the
+    session's language, translates the flow engine's fixed Arabic messages for an
+    English or German session, and gives each choice button a translated title while
+    its id stays the Arabic label the flow engine understands.
+    """
+    result = await _run_advisor_turn_arabic(
+        session_id=session_id,
+        user_message=user_message,
+        channel=channel,
+        external_user_id=external_user_id,
+        context_patch=context_patch,
+        image_base64=image_base64,
+        image_mime=image_mime,
+        present_options=present_options,
+    )
+    language = _session_language.get(session_id) or "ar"
+    result["language"] = language
+    if language != "ar" and result.get("route") == "flow":
+        result["answer"] = format_message_for_channel(
+            _translate_for_farmer(str(result.get("answer") or ""), language), channel=channel
+        )
+    result["quick_reply_titles"] = [label_title(label, language) for label in result.get("quick_replies") or []]
+    return result
+
+
+async def _run_advisor_turn_arabic(
     session_id: str,
     user_message: str,
     channel: str,
@@ -372,7 +577,15 @@ async def run_advisor_turn(
 
     has_image = bool(image_base64 and image_base64.strip())
     text = (user_message or "").strip()
-    language = detect_language(text)
+    in_registration = bool(registrations.active_draft(session_id)) and not has_image
+    language = (
+        _registration_language.get(session_id) or _turn_language(session_id, "")
+        if in_registration
+        else _turn_language(session_id, text)
+    )
+    if not in_registration:
+        # A tapped or typed English/German button title becomes the Arabic label.
+        text = canonical_label(text)
 
     # 0. Asking for a person is not an agronomic question: it is logged, and sent to the
     #    configured number when there is one.
@@ -380,8 +593,10 @@ async def run_advisor_turn(
         return await _handoff_turn(session_id, channel, language, text)
 
     # 1. An open registration draft continues until it is finished or cancelled.
-    if registrations.active_draft(session_id) and not has_image:
-        step_result = registrations.step(session_id, text)
+    if in_registration:
+        step_result = registrations.step(session_id, text, language=language)
+        if step_result.get("done"):
+            _registration_language.pop(session_id, None)
         answer = format_message_for_channel(step_result["reply"], channel=channel)
         store.append_message(session_id=session_id, role="user", content=text)
         assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
@@ -401,7 +616,7 @@ async def run_advisor_turn(
     # 2. Explicit navigation / registration start. Everything else goes to retrieval.
     route = route_message(text) if (text and not has_image) else None
     if route is not None and route.kind == "navigation" and present_options:
-        answer = format_message_for_channel(menu_text(), channel=channel)
+        answer = format_message_for_channel(menu_text(language), channel=channel)
         store.append_message(session_id=session_id, role="user", content=text)
         assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
         return {
@@ -415,8 +630,26 @@ async def run_advisor_turn(
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "farm_context": session["farm_context"],
         }
+    if route is not None and route.kind == "thanks":
+        answer = format_message_for_channel(thanks_text(language), channel=channel)
+        store.append_message(session_id=session_id, role="user", content=text)
+        assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
+        return {
+            "session_id": session_id,
+            "channel": channel,
+            "route": "thanks",
+            "message_id": assistant_message["message_id"],
+            "answer": answer,
+            "citations": [],
+            "has_evidence": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "farm_context": session["farm_context"],
+        }
     if route is not None and route.kind == "registration":
-        step_result = registrations.start(session_id, channel=channel, external_user_id=external_user_id)
+        _registration_language[session_id] = language
+        step_result = registrations.start(
+            session_id, channel=channel, external_user_id=external_user_id, language=language
+        )
         answer = format_message_for_channel(step_result["reply"], channel=channel)
         store.append_message(session_id=session_id, role="user", content=text)
         assistant_message = store.append_message(session_id=session_id, role="assistant", content=answer)
@@ -465,31 +698,51 @@ async def run_advisor_turn(
                 "farm_context": session["farm_context"],
             }
 
-    # 4. Retrieval is the entry point for the question itself. A photo with no caption
-    #    retrieves on the crop the farmer already told us about, if there is one.
+    # 4. Retrieval is the entry point for the question itself. A foreign-language question
+    #    is searched in Arabic; a photo or PDF is named first so the files can be searched
+    #    for the association's own treatment; a photo with no caption falls back to the
+    #    crop the farmer already told us about.
+    foreign_text = detect_script_language(text) in ("en", "de")
+    search_text = _translate_query_to_arabic(text) if foreign_text else text
+    attachment_bytes: bytes | None = None
+    if has_image:
+        try:
+            attachment_bytes = base64.b64decode(re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip())
+        except Exception:
+            logger.warning("Could not decode the attached file; continuing without it.")
+        seen_in_photo = _identify_attachment(attachment_bytes or b"", image_mime)
+        if seen_in_photo:
+            search_text = f"{search_text} {seen_in_photo}".strip()
     crop_hint = str((session.get("farm_context") or {}).get("crop") or "").strip()
-    if has_image and not text and crop_hint:
+    if search_text:
+        query = _contextual_query(session_id, search_text)
+    elif has_image and crop_hint:
         query = f"{crop_hint} آفات وأمراض"
     else:
-        query = text or VISION_QUERY_PLACEHOLDER
+        query = VISION_QUERY_PLACEHOLDER
     retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
+    about_association = bool(text) and (mentions_association(text) or mentions_association(search_text))
+    if about_association and not any(hit.get("crop") for hit in retrieved):
+        # "What is the association / how do I join": answer from its own description.
+        overview = rag_pipeline.association_overview()
+        overview_ids = {item["id"] for item in overview}
+        retrieved = overview + [hit for hit in retrieved if hit["id"] not in overview_ids]
+        retrieved = retrieved[: settings.rag_top_k]
     history = store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
     prompt = build_rag_augmented_prompt(
-        user_query=query,
+        user_query=query if not foreign_text else f"{text}\n(بالعربي: {query})",
         retrieved_chunks=retrieved,
         farm_context=session["farm_context"],
         channel=channel,
         language=language,
     )
+    if about_association:
+        prompt += ABOUT_ASSOCIATION_INSTRUCTION
 
     image_parts: list[Any] = []
-    if has_image:
-        clean_b64 = re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip()
-        try:
-            image_parts.append(types.Part.from_bytes(data=base64.b64decode(clean_b64), mime_type=image_mime))
-            prompt += vision_prompt_suffix()
-        except Exception:
-            logger.warning("Could not decode the attached image; continuing without it.")
+    if attachment_bytes:
+        image_parts.append(types.Part.from_bytes(data=attachment_bytes, mime_type=image_mime))
+        prompt += vision_prompt_suffix(image_mime)
 
     raw_answer = _generate_answer(prompt, history, image_parts)
     if not raw_answer:
@@ -532,6 +785,10 @@ async def run_advisor_turn(
         grounded=finalized["has_evidence"],
         escalated=escalated,
     )
+    if text and asks_about_joining(text):
+        answer_text = answer_text.rstrip() + "\n\n" + format_message_for_channel(
+            t("registration_hint", language), channel=channel
+        )
     handoff_record: dict[str, Any] | None = None
     if escalated:
         crop, governorate = _escalation_details(session, text or query)
@@ -570,7 +827,7 @@ async def run_advisor_turn(
             title = video.get("video_title") or video.get("section") or "فيديو إرشادي"
             duration = f" ({video['video_duration']})" if video.get("video_duration") else ""
             lines.append(f"- {title}{duration}: {video['video_url']}")
-        answer_text = answer_text.rstrip() + "\n\nفيديوهات إرشادية من قناة الجمعية:\n" + "\n".join(lines)
+        answer_text = answer_text.rstrip() + f"\n\n{t('videos_header', language)}\n" + "\n".join(lines)
 
     suggestions = build_suggestions(retrieved, language=language, rag=rag_pipeline)
     store.set_last_suggestions(session_id, suggestions)
@@ -835,46 +1092,75 @@ def _decorate_channel_turn(event: dict[str, Any], channel: str, turn: dict[str, 
 
 
 async def _maybe_voice(event: dict[str, Any], channel: str, turn: dict[str, Any]) -> dict[str, Any]:
-    """Turn a voice question's answer into a voice note, or leave the text alone.
+    """Turn an answer into a voice note when the farmer asked by voice (or VOICE_REPLIES=always).
 
-    Every failure here is silent by design: no key, no quota, no ffmpeg, a rejected model.
-    The farmer gets the text answer and is never told the voice attempt failed.
+    Gemini TTS first (an OGG voice note); when it gives nothing (no quota on the key, no
+    ffmpeg), the free edge-tts voice instead (MP3). Every failure is silent: the farmer gets
+    the text answer and is never told the voice attempt failed.
     """
-    if not event.get("_voice_in"):
+    if not speech.should_reply_with_voice(bool(event.get("_voice_in"))):
         return turn
-    if not tts.enabled():
+    spoken = turn.get("spoken_text") or turn.get("answer") or ""
+    language = turn.get("language") or "ar"
+    if tts.enabled():
+        try:
+            audio = await tts.synthesize(spoken, language=language, client=genai_client)
+        except Exception:
+            logger.exception("Gemini voice answer failed; trying edge-tts")
+            audio = None
+        if audio:
+            return {**turn, "voice_audio": audio, "voice_mime": "audio/ogg"}
+    if os.environ.get("VOICE_EDGE_FALLBACK", "1").strip().lower() in {"0", "false", "no", "off"}:
         return turn
     try:
-        audio = await tts.synthesize(
-            turn.get("spoken_text") or turn.get("answer") or "",
-            language=turn.get("language") or "ar",
-            client=genai_client,
-        )
+        audio, mime = await speech.synthesize(spoken, language=language)
     except Exception:
         logger.exception("Voice answer failed; sending text")
         return turn
     if not audio:
         return turn
-    return {**turn, "voice_audio": audio, "voice_mime": "audio/ogg"}
+    return {**turn, "voice_audio": audio, "voice_mime": mime}
+
+
+def _public_turn(turn: dict[str, Any]) -> dict[str, Any]:
+    """A turn as the webhook response shows it: the voice note's size, not its bytes,
+    which are not JSON (an OGG or MP3 file breaks the response encoder)."""
+    if "voice_audio" not in turn:
+        return turn
+    public = {key: value for key, value in turn.items() if key != "voice_audio"}
+    public["voice_bytes"] = len(turn.get("voice_audio") or b"")
+    return public
 
 
 async def _deliver(event: dict[str, Any], channel: str, turn: dict[str, Any], dispatch: Any) -> dict[str, Any]:
     """Send one answer: as a voice note plus a short line when there is audio, else as text.
 
-    Returns what the channel reported, so a synchronous call can say whether the reply went
-    out or was only built (no Meta credentials means sandbox_preview).
+    Instagram uses the Messenger Send API with its own token, so `channel` may be
+    "instagram" while the turn itself was formatted as a Messenger reply. Returns what the
+    channel reported, so a synchronous call can say whether the reply went out or was only
+    built (no Meta credentials means sandbox_preview).
     """
+    language = turn.get("language") or "ar"
+    token_kwargs = {"access_token": settings.instagram_access_token} if channel == "instagram" else {}
+
+    async def send_text(text: str, choices: Any) -> dict[str, Any]:
+        return await dispatch(event["external_user_id"], text, choices, language=language, **token_kwargs)
+
     audio = turn.get("voice_audio")
     if audio:
+        mime = turn.get("voice_mime") or "audio/ogg"
         if channel == "whatsapp":
-            sent = await dispatch_whatsapp_audio(event["external_user_id"], audio, turn.get("voice_mime") or "audio/ogg")
+            sent = await dispatch_whatsapp_audio(event["external_user_id"], audio, mime)
         else:
-            sent = await dispatch_messenger_audio(event["external_user_id"], audio, turn.get("voice_mime") or "audio/ogg")
+            sent = await dispatch_messenger_audio(event["external_user_id"], audio, mime, **token_kwargs)
         footer = turn.get("voice_footer") or ""
+        if sent and not sent.get("dispatched") and sent.get("mode") != "sandbox_preview":
+            # The voice note did not go out: the farmer still gets the full text answer.
+            footer = turn["answer"]
         if footer:
-            await dispatch(event["external_user_id"], footer, None)
+            await send_text(footer, None)
         return sent or {}
-    sent = await dispatch(event["external_user_id"], turn["answer"], turn.get("quick_replies"))
+    sent = await send_text(turn["answer"], turn.get("quick_replies"))
     return sent or {}
 
 
@@ -884,10 +1170,11 @@ async def _answer_and_deliver(event: dict[str, Any], channel: str, dispatch: Any
     limit_key = key_for(channel, event.get("external_user_id") or "")
     if not limiter.allow(limit_key):
         # Over the limit: answer with the notice instead of spending a model call on it.
-        await dispatch(event["external_user_id"], RATE_LIMITED[language], None)
+        await _deliver(event, channel, {"answer": RATE_LIMITED[language], "language": language}, dispatch)
         return
     try:
-        turn = await _run_channel_event(event, channel=channel)
+        # Instagram replies are formatted like Messenger replies; only the token differs.
+        turn = await _run_channel_event(event, channel="messenger" if channel == "instagram" else channel)
         await _deliver(event, channel, turn, dispatch)
     except Exception:  # one bad event must not drop the rest of the batch
         logger.exception("Channel event failed on %s: %s", channel, event.get("message_id"))
@@ -924,7 +1211,7 @@ async def whatsapp_inbound(
     for event in events:
         turn = await _run_channel_event(event, channel="whatsapp")
         delivery = await _deliver(event, "whatsapp", turn, dispatch_whatsapp_reply)
-        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
+        results.append({"inbound": event, "advisor_turn": _public_turn(turn), "delivery": delivery})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
 
@@ -959,7 +1246,44 @@ async def messenger_inbound(
     for event in events:
         turn = await _run_channel_event(event, channel="messenger")
         delivery = await _deliver(event, "messenger", turn, dispatch_messenger_reply)
-        results.append({"inbound": event, "advisor_turn": turn, "delivery": delivery})
+        results.append({"inbound": event, "advisor_turn": _public_turn(turn), "delivery": delivery})
+    return {"status": "processed", "events_handled": len(results), "results": results}
+
+
+@app.get("/webhooks/instagram")
+async def instagram_verify(
+    hub_mode: str | None = Query(default=None, alias="hub.mode"),
+    hub_verify_token: str | None = Query(default=None, alias="hub.verify_token"),
+    hub_challenge: str | None = Query(default=None, alias="hub.challenge"),
+):
+    return verify_meta_webhook(hub_mode, hub_verify_token, hub_challenge, settings.instagram_verify_token)
+
+
+@app.post("/webhooks/instagram")
+async def instagram_inbound(
+    request: Request,
+    background: BackgroundTasks,
+    x_hub_signature_256: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Instagram direct messages: the Messenger payload shape and Send API, with its own token."""
+    raw_body = await request.body()
+    verify_meta_signature(raw_body, x_hub_signature_256, settings.meta_app_secret)
+    payload = parse_payload(raw_body)
+    events = []
+    for event in parse_messenger_inbound(payload):
+        if is_duplicate(f"ig:{event.get('message_id', '')}"):
+            continue
+        event["session_id"] = event["session_id"].replace("messenger:", "instagram:", 1)
+        events.append(event)
+    if FAST_ACK:
+        for event in events:
+            background.add_task(_answer_and_deliver, event, "instagram", dispatch_messenger_reply)
+        return {"status": "accepted", "events_queued": len(events)}
+    results = []
+    for event in events:
+        turn = await _run_channel_event(event, channel="messenger")
+        delivery = await _deliver(event, "instagram", turn, dispatch_messenger_reply)
+        results.append({"inbound": event, "advisor_turn": _public_turn(turn), "delivery": delivery})
     return {"status": "processed", "events_handled": len(results), "results": results}
 
 

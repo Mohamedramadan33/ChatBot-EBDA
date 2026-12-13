@@ -115,7 +115,7 @@ function loadStaticKnowledge(): { chunks: KnowledgeChunk[]; sources: string[]; c
     }
   }
 
-  const chunks = loadAllKnowledgeChunks(path.join(__dirname, "data"));
+  const chunks = loadAllKnowledgeChunks(process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, "data"));
   const sources = Array.from(new Set(chunks.map((c) => c.source))).sort();
   const cropCount = new Set(chunks.map((c) => c.crop).filter(Boolean)).size;
   return { chunks, sources, cropCount };

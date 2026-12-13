@@ -27,6 +27,10 @@ os.environ.update(
         "RATE_LIMIT_MAX": "200",
         "RATE_LIMIT_WINDOW_SECONDS": "600",
         "ADMIN_DASHBOARD_TOKEN": "dash-token",
+        # The free edge-tts voice needs the network; the tests use the faked Gemini voice only.
+        "VOICE_EDGE_FALLBACK": "0",
+        # Never read the developer's .env: the tests define their whole environment here.
+        "AGRIPULSE_NO_DOTENV": "1",
     }
 )
 os.environ.pop("HANDOFF_WHATSAPP_NUMBER", None)
@@ -68,15 +72,15 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     texts: list[tuple[str, str]] = []
     audio: list[tuple[str, str, bytes]] = []
 
-    async def capture_text(user: str, answer: str, quick: object = None):  # noqa: ARG001
+    async def capture_text(user: str, answer: str, quick: object = None, **_kwargs: object):  # noqa: ARG001
         texts.append((user, answer))
         return {"mode": "captured"}
 
-    async def capture_whatsapp_audio(user: str, payload: bytes, mime: str = "audio/ogg"):  # noqa: ARG001
+    async def capture_whatsapp_audio(user: str, payload: bytes, mime: str = "audio/ogg", **_kwargs: object):  # noqa: ARG001
         audio.append(("whatsapp", user, payload))
         return {"dispatched": True, "mode": "captured"}
 
-    async def capture_messenger_audio(user: str, payload: bytes, mime: str = "audio/ogg"):  # noqa: ARG001
+    async def capture_messenger_audio(user: str, payload: bytes, mime: str = "audio/ogg", **_kwargs: object):  # noqa: ARG001
         audio.append(("messenger", user, payload))
         return {"dispatched": True, "mode": "captured"}
 

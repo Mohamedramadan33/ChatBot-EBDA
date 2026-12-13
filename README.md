@@ -55,6 +55,30 @@ short_description: AgriPulse RAG Chatbot for EBDA
 python3 python_backend/scripts/check_no_private_data.py
 ```
 
+### البوت بيعمل إيه
+
+| القدرة | واتساب | ماسنجر | إنستجرام | الديمو |
+| --- | --- | --- | --- | --- |
+| سؤال مكتوب، والإجابة من ملفات الجمعية مع المصدر | ✓ | ✓ | ✓ | ✓ |
+| رسالة صوتية: بتتفرّغ وتتجاوب | ✓ | ✓ | ✓ | ✓ |
+| الرد بالصوت (عامية مصرية / إنجليزي / ألماني) | ✓ | ✓ | ✓ | ✓ |
+| صورة نبات: تشخيص، والعلاج من ملفات الجمعية | ✓ | ✓ | ✓ | ✓ |
+| تحليل تربة أو مياه PDF | ✓ | ✓ | ✓ | ✓ |
+| موقع المزرعة: الطقس وتوقيت الرش والري | ✓ | ✓ | ✓ | ✓ |
+| أزرار وقوائم مترجمة | ✓ | ✓ | ✓ | — |
+| التسجيل في الجمعية خطوة بخطوة | ✓ | ✓ | ✓ | ✓ |
+| عربي / إنجليزي / ألماني | ✓ | ✓ | ✓ | ✓ |
+
+ترجمات الأزرار في `python_backend/flow_labels_i18n.json` (اتعملت آلياً ومحتاجة مراجعة).
+الرسايل الثابتة في `python_backend/i18n.py`.
+
+### إعداد محلي
+
+- انسخ `.env.example` إلى `.env` وحط فيه `DATA_DIR` (فولدر البيانات بره الريبو) والمفاتيح. الباك إند بيقرا `.env` لوحده.
+- نسخة TypeScript محتاجة `firebase-applet-config.json`: انسخ `firebase-applet-config.example.json` واملاه. الملف ده مش بيترفع على git لأنه فيه مفتاح.
+- البايثون: استخدم 3.12 (chromadb مش بيدعم 3.15):
+  `uv venv --python 3.12 .venv && uv pip install -r requirements.txt -r python_backend/requirements-dev.txt`
+
 ### قبل أي نشر
 
 `github/workflows/sync.yml` بيعمل force push للريبو كله (بالبيانات) على Hugging Face Space عام

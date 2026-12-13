@@ -29,6 +29,7 @@ ALLOWED = {
 }
 
 FORBIDDEN_PATH_PATTERNS = (
+    (re.compile(r"(^|/)knowledge-chunks\.json$"), "compiled association records"),
     (re.compile(r"^data/.+\.(csv|json|pdf|md|xlsx|txt)$"), "association data file"),
     (re.compile(r"(^|/)\.env($|\.)"), "environment file"),
     (re.compile(r"(credentials|service-account|service_account).*\.json$"), "credential file"),

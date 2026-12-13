@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from fastapi.responses import PlainTextResponse
 
 from .config import settings
+from .i18n import label_title, t
 from .persona import format_message_for_channel, shorten_choice_title
 
 SIGNATURE_HEADER = "x-hub-signature-256"
@@ -115,13 +116,15 @@ def parse_whatsapp_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     event["location_label"] = str(
                         location.get("name") or location.get("address") or "موقع المزرعة"
                     )
-                elif msg_type in ("image", "audio"):
+                elif msg_type in ("image", "audio", "document"):
                     media = msg.get(msg_type, {}) or {}
-                    event["kind"] = msg_type
-                    event["mime_type"] = str(
-                        media.get("mime_type") or ("image/jpeg" if msg_type == "image" else "audio/ogg")
-                    )
-                    if msg_type == "image":
+                    mime = str(media.get("mime_type") or {"image": "image/jpeg", "audio": "audio/ogg"}.get(msg_type, ""))
+                    if msg_type == "document" and not (mime.startswith("image/") or mime == "application/pdf"):
+                        continue  # only PDFs and photos sent as files can be read
+                    # A document (soil/water test PDF) is read like a photo: attached to the turn.
+                    event["kind"] = "audio" if msg_type == "audio" else "image"
+                    event["mime_type"] = mime
+                    if msg_type in ("image", "document"):
                         event["text"] = (media.get("caption") or "").strip()
                     if media.get("base64"):
                         event["media_b64"] = str(media["base64"])
@@ -141,10 +144,11 @@ async def dispatch_whatsapp_reply(
     recipient_phone: str,
     reply_text: str,
     choices: list[str] | None = None,
+    language: str = "ar",
 ) -> dict[str, Any]:
     """Send outbound WhatsApp message via Meta Graph API using native Reply Buttons / Interactive List."""
     valid_choices = [c for c in (choices or []) if c][:10]
-    clean_body = format_message_for_channel(reply_text, "whatsapp", bool(valid_choices))
+    clean_body = format_message_for_channel(reply_text, "whatsapp", bool(valid_choices), language=language)
 
     if not valid_choices:
         outbound_body: dict[str, Any] = {
@@ -169,7 +173,7 @@ async def dispatch_whatsapp_reply(
                             "type": "reply",
                             "reply": {
                                 "id": label[:256],
-                                "title": shorten_choice_title(label, 20),
+                                "title": shorten_choice_title(label_title(label, language), 20),
                             },
                         }
                         for label in valid_choices
@@ -187,17 +191,19 @@ async def dispatch_whatsapp_reply(
                 "type": "list",
                 "body": {"text": clean_body},
                 "action": {
-                    "button": "اختر من القائمة",
+                    "button": t("list_button", language),
                     "sections": [
                         {
-                            "title": "خدمات الجمعية (EBDA)",
+                            "title": t("list_section", language),
                             "rows": [
                                 {
                                     "id": label[:200],
-                                    "title": shorten_choice_title(label, 24),
+                                    "title": shorten_choice_title(label_title(label, language), 24),
                                     **(
-                                        {"description": label[:72]}
-                                        if shorten_choice_title(label, 24) != label or len(label) > 24
+                                        {"description": label_title(label, language)[:72]}
+                                        if shorten_choice_title(label_title(label, language), 24)
+                                        != label_title(label, language)
+                                        or len(label_title(label, language)) > 24
                                         else {}
                                     ),
                                 }
@@ -239,7 +245,7 @@ async def dispatch_whatsapp_audio(recipient_phone: str, audio: bytes, mime_type:
                 upload_url,
                 headers=headers,
                 data={"messaging_product": "whatsapp", "type": mime_type},
-                files={"file": ("answer.ogg", audio, mime_type)},
+                files={"file": ("answer.mp3" if "mpeg" in mime_type else "answer.ogg", audio, mime_type)},
             )
             if not upload.is_success:
                 return {"dispatched": False, "stage": "upload", "status_code": upload.status_code, "body": upload.text[:300]}
@@ -263,21 +269,24 @@ async def dispatch_whatsapp_audio(recipient_phone: str, audio: bytes, mime_type:
         return {"dispatched": False, "error": str(exc)[:200]}
 
 
-async def dispatch_messenger_audio(recipient_id: str, audio: bytes, mime_type: str = "audio/ogg") -> dict[str, Any]:
-    """Send a voice note on Messenger: upload the file, then send the attachment id."""
+async def dispatch_messenger_audio(
+    recipient_id: str, audio: bytes, mime_type: str = "audio/ogg", access_token: str | None = None
+) -> dict[str, Any]:
+    """Send a voice note on Messenger (or Instagram, with its token): upload, then send the attachment id."""
     if not audio:
         return {"dispatched": False, "mode": "no_audio"}
-    if not settings.messenger_page_access_token:
+    token = access_token if access_token is not None else settings.messenger_page_access_token
+    if not token:
         return {"dispatched": False, "mode": "sandbox_preview", "bytes": len(audio)}
 
-    headers = {"Authorization": f"Bearer {settings.messenger_page_access_token}"}
+    headers = {"Authorization": f"Bearer {token}"}
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             upload = await client.post(
                 "https://graph.facebook.com/v21.0/me/message_attachments",
                 headers=headers,
                 data={"type": "audio"},
-                files={"filedata": ("answer.ogg", audio, mime_type)},
+                files={"filedata": ("answer.mp3" if "mpeg" in mime_type else "answer.ogg", audio, mime_type)},
             )
             if not upload.is_success:
                 return {"dispatched": False, "stage": "upload", "status_code": upload.status_code, "body": upload.text[:300]}
@@ -348,6 +357,12 @@ def parse_messenger_inbound(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     parsed["latitude"] = float(coordinates["lat"])
                     parsed["longitude"] = float(coordinates["lon"])
                     parsed["location_label"] = str(attachment.get("title") or "موقع المزرعة")
+                elif attachment_type == "file" and parsed["kind"] == "text" and payload_obj.get("url"):
+                    url = str(payload_obj["url"])
+                    if url.split("?")[0].lower().endswith(".pdf"):
+                        parsed["kind"] = "image"
+                        parsed["mime_type"] = "application/pdf"
+                        parsed["media_url"] = url
                 elif attachment_type == "audio" and not parsed["text"] and parsed["kind"] == "text":
                     if payload_obj.get("url"):
                         parsed["kind"] = "audio"
@@ -363,16 +378,18 @@ async def dispatch_messenger_reply(
     recipient_psid: str,
     reply_text: str,
     choices: list[str] | None = None,
+    language: str = "ar",
+    access_token: str | None = None,
 ) -> dict[str, Any]:
-    """Send outbound Facebook Messenger reply via Graph API Send endpoint (plain Arabic + Quick Replies)."""
-    clean_text = format_message_for_channel(reply_text, "messenger", bool(choices))
+    """Send outbound Facebook Messenger (or Instagram, with its own token) reply via Graph API Send endpoint (plain Arabic + Quick Replies)."""
+    clean_text = format_message_for_channel(reply_text, "messenger", bool(choices), language=language)
     valid_choices = [c for c in (choices or []) if c][:13]
     msg_obj: dict[str, Any] = {"text": clean_text}
     if valid_choices:
         msg_obj["quick_replies"] = [
             {
                 "content_type": "text",
-                "title": shorten_choice_title(label, 20),
+                "title": shorten_choice_title(label_title(label, language), 20),
                 "payload": label[:1000],
             }
             for label in valid_choices
@@ -383,11 +400,12 @@ async def dispatch_messenger_reply(
         "messaging_type": "RESPONSE",
         "message": msg_obj,
     }
-    if not settings.messenger_page_access_token:
+    token = access_token if access_token is not None else settings.messenger_page_access_token
+    if not token:
         return {"dispatched": False, "mode": "sandbox_preview", "graph_payload": outbound_body}
 
     url = "https://graph.facebook.com/v21.0/me/messages"
-    params = {"access_token": settings.messenger_page_access_token}
+    params = {"access_token": token}
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.post(url, params=params, json=outbound_body)
         return {"dispatched": resp.is_success, "status_code": resp.status_code, "graph_payload": outbound_body}

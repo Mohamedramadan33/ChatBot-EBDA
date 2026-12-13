@@ -1,0 +1,742 @@
+{
+ "1. الاحتياجات البيئية": {
+  "en": "1. Environmental needs",
+  "de": "1. Umweltanforderungen"
+ },
+ "1. ما هي الزراعة الحيوية (Biodynamic)؟": {
+  "en": "1. What is biodynamic?",
+  "de": "1. Was ist biodynamisch?"
+ },
+ "10. إيه إرشادات ومواعيد الزراعة؟": {
+  "en": "10. Planting guide & dates",
+  "de": "10. Pflanzanleitung & Termine"
+ },
+ "11. إيه هي شهادات الكربون للمزارعين؟": {
+  "en": "11. Carbon credits for farms",
+  "de": "11. CO2-Zertifikate für Höfe"
+ },
+ "2. إزاي أكافح الحشائش عضوياً؟": {
+  "en": "2. Organic weed control",
+  "de": "2. Biologische Unkrautbekämpfung"
+ },
+ "2. البذور والزراعة وتجهيز الأرض": {
+  "en": "2. Seeds, sowing & soilprep",
+  "de": "2. Saat, Anbau & Bodenbearb."
+ },
+ "3. إيه هي المكافحة الحيوية للآفات؟": {
+  "en": "3. Biocontrol of pests",
+  "de": "3. Biologische Schädlingsbek."
+ },
+ "3. الري والاحتياجات المائية والملوحة": {
+  "en": "3. Irrigation, water & salt",
+  "de": "3. Bewässerung, Wasser & Salz"
+ },
+ "4. التسميد والكمبوست وأماكن الشراء": {
+  "en": "4. Compost, fertilizer & buy",
+  "de": "4. Dünger, Kompost & Kauf"
+ },
+ "4. منين أشتري مستلزمات الزراعة العضوية؟": {
+  "en": "4. Where to buy organic sups?",
+  "de": "4. Bio-Mittel kaufen wo?"
+ },
+ "5. إزاي أسوق المنتجات العضوية والحيوية؟": {
+  "en": "5. Market organic produce",
+  "de": "5. Bioprodukte vermarkten"
+ },
+ "5. المكافحة الحيوية والحشائش": {
+  "en": "5. Biocontrol & weeds",
+  "de": "5. Biokontrolle & Unkraut"
+ },
+ "6. إزاي أعمل كمبوست عالي الكفاءة؟": {
+  "en": "6. Make high-efficiency comp",
+  "de": "6. Effizienten Kompost machen"
+ },
+ "6. الحصاد (الطرق والمواعيد)": {
+  "en": "6. Harvest (methods & time)",
+  "de": "6. Ernte (Methoden & Zeit)"
+ },
+ "7. إيه مصادر مياه الري المسموحة؟": {
+  "en": "7. Allowed irrigation water",
+  "de": "7. Erlaubtes Bewässerungswasser"
+ },
+ "7. معاملات ما بعد الحصاد والتسويق": {
+  "en": "7. Post-harvest & marketing",
+  "de": "7. Nachernte & Vermarktung"
+ },
+ "8. إيه تحاليل المياه المطلوبة للري؟": {
+  "en": "8. Required water tests",
+  "de": "8. Erforderliche Wassertests"
+ },
+ "9. إيه هي الأسمدة السائلة الحيوية؟": {
+  "en": "9. What are liquid biofertil",
+  "de": "9. Was sind flüssige Biodünger"
+ },
+ "أخرى (سؤال آخر عن المحصول)": {
+  "en": "Other crop question",
+  "de": "Andere Kulturpflanzen-Frage"
+ },
+ "أخرى (سؤال آخر)": {
+  "en": "Other question",
+  "de": "Andere Frage"
+ },
+ "أخرى (نبات غير موجود)": {
+  "en": "Other (plant missing)",
+  "de": "Sonstige (Pflanze fehlt)"
+ },
+ "إرشادات عامة للزراعة العضوية": {
+  "en": "General organic guidance",
+  "de": "Allgemeine Bio-Anleitung"
+ },
+ "إصابة حشرية في المحصول": {
+  "en": "Insect pest in crop",
+  "de": "Insektenschädling in Kultur"
+ },
+ "إصابة فطرية أو أعفان": {
+  "en": "Fungal infection or rot",
+  "de": "Pilzinfektion oder Fäule"
+ },
+ "اختيار محصول آخر": {
+  "en": "Choose another crop",
+  "de": "Andere Kultur wählen"
+ },
+ "الأرز": {
+  "en": "Rice",
+  "de": "Reis"
+ },
+ "الأسئلة الشائعة (FAQs)": {
+  "en": "FAQs",
+  "de": "Häufige Fragen"
+ },
+ "الباذنجان": {
+  "en": "Eggplant",
+  "de": "Auberginen"
+ },
+ "البازلاء (البسلة)": {
+  "en": "Peas",
+  "de": "Erbsen"
+ },
+ "البرسيم المصري": {
+  "en": "Egyptian clover",
+  "de": "Alexandrinerklee"
+ },
+ "البطاطا الحلوة": {
+  "en": "Sweet potato",
+  "de": "Süßkartoffel"
+ },
+ "البطاطس": {
+  "en": "Potato",
+  "de": "Kartoffel"
+ },
+ "التفاح": {
+  "en": "Apple",
+  "de": "Apfel"
+ },
+ "الجزر": {
+  "en": "Carrot",
+  "de": "Karotte"
+ },
+ "الجوافة": {
+  "en": "Guava",
+  "de": "Guave"
+ },
+ "الجوجوبا (الهوهوبا)": {
+  "en": "Jojoba",
+  "de": "Jojoba"
+ },
+ "الحلبة": {
+  "en": "Fenugreek",
+  "de": "Bockshornklee"
+ },
+ "الحمص": {
+  "en": "Chickpeas",
+  "de": "Kichererbsen"
+ },
+ "الحناء (الحنة)": {
+  "en": "Henna",
+  "de": "Henna"
+ },
+ "الخرشوف": {
+  "en": "Artichoke",
+  "de": "Artischocke"
+ },
+ "الخس": {
+  "en": "Lettuce",
+  "de": "Salat"
+ },
+ "الخلة": {
+  "en": "Khelli",
+  "de": "Khellin"
+ },
+ "الذرة الشامية": {
+  "en": "Corn",
+  "de": "Mais"
+ },
+ "الرجوع لأول القسم": {
+  "en": "Back to section start",
+  "de": "Zum Anfang"
+ },
+ "الرمان": {
+  "en": "Pomegranate",
+  "de": "Granatapfel"
+ },
+ "الروزماري (حصى لبان)": {
+  "en": "Rosemary",
+  "de": "Rosmarin"
+ },
+ "الريحان": {
+  "en": "Basil",
+  "de": "Basilikum"
+ },
+ "السافوري": {
+  "en": "Savory",
+  "de": "Bohnenkraut"
+ },
+ "الستيفيا": {
+  "en": "Stevia",
+  "de": "Stevia"
+ },
+ "السلاميكي (السنامكي)": {
+  "en": "Senna",
+  "de": "Sennesblätter"
+ },
+ "السورجم (الذرة الرفيعة)": {
+  "en": "Sorghum",
+  "de": "Sorghumhirse"
+ },
+ "الشعير": {
+  "en": "Barley",
+  "de": "Gerste"
+ },
+ "الشوفان": {
+  "en": "Oats",
+  "de": "Hafer"
+ },
+ "الشيا": {
+  "en": "Chia",
+  "de": "Chia"
+ },
+ "الطماطم": {
+  "en": "Tomatoes",
+  "de": "Tomaten"
+ },
+ "العتر": {
+  "en": "Chickling vetch",
+  "de": "Saat-Platterbse"
+ },
+ "العدس": {
+  "en": "Lentils",
+  "de": "Linsen"
+ },
+ "العرقسوس": {
+  "en": "Licorice",
+  "de": "Süßholz"
+ },
+ "العنب": {
+  "en": "Grapes",
+  "de": "Trauben"
+ },
+ "الفاصوليا": {
+  "en": "Beans",
+  "de": "Bohnen"
+ },
+ "الفجل": {
+  "en": "Radish",
+  "de": "Radieschen"
+ },
+ "الفراولة": {
+  "en": "Strawberries",
+  "de": "Erdbeeren"
+ },
+ "الفلفل": {
+  "en": "Peppers",
+  "de": "Paprika"
+ },
+ "الفول البلدي": {
+  "en": "Faba bean",
+  "de": "Ackerbohne"
+ },
+ "الفول السوداني": {
+  "en": "Peanuts",
+  "de": "Erdnüsse"
+ },
+ "القائمة الرئيسية": {
+  "en": "Main menu",
+  "de": "Hauptmenü"
+ },
+ "القمح": {
+  "en": "Wheat",
+  "de": "Weizen"
+ },
+ "الكاموميل (البابونج)": {
+  "en": "Chamomile",
+  "de": "Kamille"
+ },
+ "الكتان": {
+  "en": "Flax",
+  "de": "Lein"
+ },
+ "الكرات": {
+  "en": "Leek",
+  "de": "Lauch"
+ },
+ "الكراوية": {
+  "en": "Caraway",
+  "de": "Kümmel"
+ },
+ "الكركديه": {
+  "en": "Hibiscus",
+  "de": "Hibiskus"
+ },
+ "الكرنب (الملفوف)": {
+  "en": "Cabbage",
+  "de": "Kohl"
+ },
+ "الكزبرة (والشبت والبقدونس)": {
+  "en": "Coriander, dill, pars.",
+  "de": "Koriander, Dill, Peters."
+ },
+ "الكلانديولا (الأقحوان)": {
+  "en": "Calendula",
+  "de": "Ringelblume"
+ },
+ "الكمثرى": {
+  "en": "Pears",
+  "de": "Birnen"
+ },
+ "الكمون": {
+  "en": "Cumin",
+  "de": "Kreuzkümmel"
+ },
+ "الكوسة": {
+  "en": "Zucchini",
+  "de": "Zucchini"
+ },
+ "الكينوا": {
+  "en": "Quinoa",
+  "de": "Quinoa"
+ },
+ "اللافندر (الخزامى)": {
+  "en": "Lavender",
+  "de": "Lavendel"
+ },
+ "اللفت": {
+  "en": "Turnip",
+  "de": "Rübe"
+ },
+ "اللوز": {
+  "en": "Almonds",
+  "de": "Mandeln"
+ },
+ "اللوف": {
+  "en": "Arum",
+  "de": "Aronstab"
+ },
+ "المريمية (المرمرية)": {
+  "en": "Sage",
+  "de": "Salbei"
+ },
+ "المشمش": {
+  "en": "Apricots",
+  "de": "Aprikosen"
+ },
+ "الملوخية": {
+  "en": "Molokhia",
+  "de": "Muskraut"
+ },
+ "المورينجا": {
+  "en": "Moringa",
+  "de": "Moringa"
+ },
+ "الميليسيا (المليسة)": {
+  "en": "Lemon balm",
+  "de": "Melisse"
+ },
+ "النعناع": {
+  "en": "Mint",
+  "de": "Minze"
+ },
+ "الينسون": {
+  "en": "Anise",
+  "de": "Anis"
+ },
+ "بنجر السكر": {
+  "en": "Sugar beet",
+  "de": "Zuckerrübe"
+ },
+ "ترشيح أنسب محصول لأرضي": {
+  "en": "Suggest best crop",
+  "de": "Beste Kultur wählen"
+ },
+ "تسجيل في الجمعية (EBDA)": {
+  "en": "Register in EBDA",
+  "de": "Bei EBDA registrieren"
+ },
+ "تطبيق هذا الموضوع على محصول محدد": {
+  "en": "Apply to specific crop",
+  "de": "Auf Kultur anwenden"
+ },
+ "توصيات موضوعات لمحصول محدد": {
+  "en": "Crop topic tips",
+  "de": "Kulturthemen-Tipps"
+ },
+ "حبة البركة": {
+  "en": "Black cumin",
+  "de": "Schwarzkümmel"
+ },
+ "حشيشة الليمون": {
+  "en": "Lemongrass",
+  "de": "Zitronengras"
+ },
+ "دليل زراعة الأرز": {
+  "en": "Rice growing guide",
+  "de": "Anbauleitfaden Reis"
+ },
+ "دليل زراعة الباذنجان": {
+  "en": "Eggplant guide",
+  "de": "Auberginen-Leitfaden"
+ },
+ "دليل زراعة البازلاء (البسلة)": {
+  "en": "Pea growing guide",
+  "de": "Erbsen-Leitfaden"
+ },
+ "دليل زراعة البرسيم المصري": {
+  "en": "Egyptian clover guide",
+  "de": "Alexandrinerklee-Guide"
+ },
+ "دليل زراعة البطاطا الحلوة": {
+  "en": "Sweet potato guide",
+  "de": "Süßkartoffel-Anbau"
+ },
+ "دليل زراعة البطاطس": {
+  "en": "Potato growing guide",
+  "de": "Kartoffel-Anbauleitfaden"
+ },
+ "دليل زراعة التفاح": {
+  "en": "Apple growing guide",
+  "de": "Apfel-Anbauleitfaden"
+ },
+ "دليل زراعة الجزر": {
+  "en": "Carrot growing guide",
+  "de": "Karotten-Anbauleitfaden"
+ },
+ "دليل زراعة الجوافة": {
+  "en": "Guava growing guide",
+  "de": "Guaven-Anbauleitfaden"
+ },
+ "دليل زراعة الجوجوبا (الهوهوبا)": {
+  "en": "Jojoba growing guide",
+  "de": "Jojoba-Anbauleitfaden"
+ },
+ "دليل زراعة الحلبة": {
+  "en": "Fenugreek guide",
+  "de": "Bockshornklee-Anbau"
+ },
+ "دليل زراعة الحمص": {
+  "en": "Chickpea guide",
+  "de": "Kichererbsen-Anbau"
+ },
+ "دليل زراعة الحناء (الحنة)": {
+  "en": "Henna growing guide",
+  "de": "Henna-Anbauleitfaden"
+ },
+ "دليل زراعة الخرشوف": {
+  "en": "Artichoke guide",
+  "de": "Artischocken-Anbau"
+ },
+ "دليل زراعة الخس": {
+  "en": "Lettuce growing guide",
+  "de": "Salat-Anbauleitfaden"
+ },
+ "دليل زراعة الخلة": {
+  "en": "Khelli growing guide",
+  "de": "Khellin-Anbauleitfaden"
+ },
+ "دليل زراعة الذرة الشامية": {
+  "en": "Corn growing guide",
+  "de": "Mais-Anbauleitfaden"
+ },
+ "دليل زراعة الرمان": {
+  "en": "Pomegranate guide",
+  "de": "Granatapfel-Anbau"
+ },
+ "دليل زراعة الروزماري (حصى لبان)": {
+  "en": "Rosemary guide",
+  "de": "Rosmarin-Anbau"
+ },
+ "دليل زراعة الريحان": {
+  "en": "Basil growing guide",
+  "de": "Basilikum-Anbau"
+ },
+ "دليل زراعة السافوري": {
+  "en": "Savory growing guide",
+  "de": "Bohnenkraut-Anbau"
+ },
+ "دليل زراعة الستيفيا": {
+  "en": "Stevia growing guide",
+  "de": "Stevia-Anbauleitfaden"
+ },
+ "دليل زراعة السلاميكي (السنامكي)": {
+  "en": "Senna growing guide",
+  "de": "Sennes-Anbauleitfaden"
+ },
+ "دليل زراعة السورجم (الذرة الرفيعة)": {
+  "en": "Sorghum growing guide",
+  "de": "Sorghum-Anbauleitfaden"
+ },
+ "دليل زراعة الشعير": {
+  "en": "Barley growing guide",
+  "de": "Gersten-Anbauleitfaden"
+ },
+ "دليل زراعة الشوفان": {
+  "en": "Oat growing guide",
+  "de": "Hafer-Anbauleitfaden"
+ },
+ "دليل زراعة الشيا": {
+  "en": "Chia growing guide",
+  "de": "Chia-Anbauleitfaden"
+ },
+ "دليل زراعة الطماطم": {
+  "en": "Tomato growing guide",
+  "de": "Tomaten-Anbauleitfaden"
+ },
+ "دليل زراعة العتر": {
+  "en": "Bitter vetch guide",
+  "de": "Bittererbse Anbau"
+ },
+ "دليل زراعة العدس": {
+  "en": "Lentil growing guide",
+  "de": "Linsen Anbauleitfaden"
+ },
+ "دليل زراعة العرقسوس": {
+  "en": "Licorice growing guide",
+  "de": "Süßholz Anbau"
+ },
+ "دليل زراعة العنب": {
+  "en": "Grape growing guide",
+  "de": "Weinreben Anbau"
+ },
+ "دليل زراعة الفاصوليا": {
+  "en": "Bean growing guide",
+  "de": "Bohnen Anbauleitfaden"
+ },
+ "دليل زراعة الفجل": {
+  "en": "Radish growing guide",
+  "de": "Radieschen Anbau"
+ },
+ "دليل زراعة الفراولة": {
+  "en": "Strawberry guide",
+  "de": "Erdbeer Anbauleitfaden"
+ },
+ "دليل زراعة الفلفل": {
+  "en": "Pepper growing guide",
+  "de": "Paprika Anbauleitfaden"
+ },
+ "دليل زراعة الفول البلدي": {
+  "en": "Faba bean guide",
+  "de": "Ackerbohnen Anbau"
+ },
+ "دليل زراعة الفول السوداني": {
+  "en": "Peanut growing guide",
+  "de": "Erdnuss Anbauleitfaden"
+ },
+ "دليل زراعة القمح": {
+  "en": "Wheat growing guide",
+  "de": "Weizen Anbauleitfaden"
+ },
+ "دليل زراعة الكاموميل (البابونج)": {
+  "en": "Chamomile guide",
+  "de": "Kamillen Anbau"
+ },
+ "دليل زراعة الكتان": {
+  "en": "Flax growing guide",
+  "de": "Lein Anbauleitfaden"
+ },
+ "دليل زراعة الكرات": {
+  "en": "Leek growing guide",
+  "de": "Lauch Anbauleitfaden"
+ },
+ "دليل زراعة الكراوية": {
+  "en": "Caraway growing guide",
+  "de": "Kümmel Anbauleitfaden"
+ },
+ "دليل زراعة الكركديه": {
+  "en": "Hibiscus growing guide",
+  "de": "Hibiskus Anbau"
+ },
+ "دليل زراعة الكرنب (الملفوف)": {
+  "en": "Cabbage growing guide",
+  "de": "Kohl Anbauleitfaden"
+ },
+ "دليل زراعة الكزبرة (والشبت والبقدونس)": {
+  "en": "Coriander & dill guide",
+  "de": "Koriander & Dill Anbau"
+ },
+ "دليل زراعة الكلانديولا (الأقحوان)": {
+  "en": "Calendula guide",
+  "de": "Ringelblumen Anbau"
+ },
+ "دليل زراعة الكمثرى": {
+  "en": "Pear growing guide",
+  "de": "Birnen Anbauleitfaden"
+ },
+ "دليل زراعة الكمون": {
+  "en": "Cumin growing guide",
+  "de": "Kreuzkümmel Anbau"
+ },
+ "دليل زراعة الكوسة": {
+  "en": "Zucchini growing guide",
+  "de": "Zucchini Anbau"
+ },
+ "دليل زراعة الكينوا": {
+  "en": "Quinoa growing guide",
+  "de": "Quinoa Anbauleitfaden"
+ },
+ "دليل زراعة اللافندر (الخزامى)": {
+  "en": "Lavender growing guide",
+  "de": "Lavendel Anbauleitfaden"
+ },
+ "دليل زراعة اللفت": {
+  "en": "Turnip growing guide",
+  "de": "Rüben Anbauleitfaden"
+ },
+ "دليل زراعة اللوز": {
+  "en": "Almond growing guide",
+  "de": "Anbauleitfaden Mandel"
+ },
+ "دليل زراعة اللوف": {
+  "en": "Luffa growing guide",
+  "de": "Anbauleitfaden Luffa"
+ },
+ "دليل زراعة المريمية (المرمرية)": {
+  "en": "Sage growing guide",
+  "de": "Anbauleitfaden Salbei"
+ },
+ "دليل زراعة المشمش": {
+  "en": "Apricot growing guide",
+  "de": "Anbauleitfaden Aprikose"
+ },
+ "دليل زراعة الملوخية": {
+  "en": "Molokhia growing guide",
+  "de": "Anbauleitfaden Muskraut"
+ },
+ "دليل زراعة المورينجا": {
+  "en": "Moringa growing guide",
+  "de": "Anbauleitfaden Moringa"
+ },
+ "دليل زراعة الميليسيا (المليسة)": {
+  "en": "Lemon balm guide",
+  "de": "Anbauleitfaden Melisse"
+ },
+ "دليل زراعة النعناع": {
+  "en": "Mint growing guide",
+  "de": "Anbauleitfaden Minze"
+ },
+ "دليل زراعة الينسون": {
+  "en": "Anise growing guide",
+  "de": "Anbauleitfaden Anis"
+ },
+ "دليل زراعة بنجر السكر": {
+  "en": "Sugar beet guide",
+  "de": "Anbauleitfaden Zuckerrübe"
+ },
+ "دليل زراعة حبة البركة": {
+  "en": "Nigella growing guide",
+  "de": "Anbauleitfaden Schwarzkümmel"
+ },
+ "دليل زراعة حشيشة الليمون": {
+  "en": "Lemongrass guide",
+  "de": "Anbauleitfaden Zitronengras"
+ },
+ "دليل زراعة فول الصويا": {
+  "en": "Soybean growing guide",
+  "de": "Anbauleitfaden Sojabohne"
+ },
+ "دليل زراعة محصول كامل": {
+  "en": "Full crop guide",
+  "de": "Kompletter Anbauleitfaden"
+ },
+ "رجوع لأقسام المحاصيل": {
+  "en": "Back to crop sections",
+  "de": "Zurück zu Kulturen"
+ },
+ "رجوع للأسئلة الشائعة (1–6)": {
+  "en": "Back to FAQs (1–6)",
+  "de": "Zurück zu FAQs (1–6)"
+ },
+ "رجوع للموضوعات العامة": {
+  "en": "Back to general topics",
+  "de": "Zurück zu Hauptthemen"
+ },
+ "ضعف نمو أو تسميد حيوي": {
+  "en": "Stunted growth / Bio-fert",
+  "de": "Wachstumsschwäche / Dünger"
+ },
+ "عباد الشمس (دوار الشمس)": {
+  "en": "Sunflower",
+  "de": "Sonnenblume"
+ },
+ "عرض باقي الأسئلة الشائعة (7–11)": {
+  "en": "More FAQs (7–11)",
+  "de": "Weitere FAQs (7–11)"
+ },
+ "عرض باقي محاصيل القسم": {
+  "en": "More crops in section",
+  "de": "Weitere Kulturen"
+ },
+ "عن الجمعية واقتصاد المحبة": {
+  "en": "About EBDA & Economy of Love",
+  "de": "Über EBDA & Ökonomie der Liebe"
+ },
+ "فول الصويا": {
+  "en": "Soybean",
+  "de": "Sojabohne"
+ },
+ "قسم أشجار الفاكهة": {
+  "en": "Fruit trees section",
+  "de": "Obstbau"
+ },
+ "قسم الخضروات": {
+  "en": "Vegetables section",
+  "de": "Gemüsebau"
+ },
+ "قسم المحاصيل الحقلية": {
+  "en": "Field Crops",
+  "de": "Ackerfrüchte"
+ },
+ "قسم المحاصيل الزيتية والجذرية": {
+  "en": "Oil & Root Crops",
+  "de": "Öl- u. Wurzelfrüchte"
+ },
+ "قسم النباتات الطبية والعطرية": {
+  "en": "Medicinal & Herbs",
+  "de": "Heil- u. Kräuterpflanzen"
+ },
+ "مشكلة حشائش في الأرض": {
+  "en": "Weed Problem",
+  "de": "Unkrautproblem"
+ },
+ "مشكلة في الري أو الملوحة": {
+  "en": "Irrigation / Salinity",
+  "de": "Bewässerung / Salzig"
+ },
+ "موضوعات الزراعة العضوية": {
+  "en": "Organic Farming",
+  "de": "Ökologischer Landbau"
+ },
+ "هل توجد مشكلة في محصول؟": {
+  "en": "Crop Problem?",
+  "de": "Ernteproblem?"
+ },
+ "Change Language / تغيير اللغة": {
+  "en": "Change Language",
+  "de": "Sprache ändern"
+ },
+ "العربية (Arabic)": {
+  "en": "العربية (Arabic)",
+  "de": "العربية (Arabisch)"
+ },
+ "تغيير اللغة (Language)": {
+  "en": "Language",
+  "de": "Sprache"
+ }
+}

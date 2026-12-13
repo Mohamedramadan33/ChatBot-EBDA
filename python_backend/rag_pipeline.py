@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -32,12 +33,14 @@ except ImportError:  # pragma: no cover - depends on what is installed
             return cls
 
 from .agronomy_axes import GENERAL_AXIS, axis_label
-from .axis_intent import detect_axes
+from .axis_intent import detect_axes, expand_with_file_words
 from .evidence_gate import HARD_COVERAGE_FLOOR, TOPICLESS_COVERAGE_FLOOR
 from .evidence_gate import check as check_evidence_gate
 from .chunk_store import ChunkStore
 from .chunking import Chunk, chunks_for_directory, chunks_for_file
 from .config import settings
+
+logger = logging.getLogger("agripulse")
 from .lexical import LexicalIndex
 from .text_normalize import strip_definite_article, tokenize
 
@@ -96,6 +99,21 @@ class GeminiGenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             for embedding in response.embeddings or []:
                 embeddings.append(list(embedding.values))
         return embeddings
+
+
+# Subjects that appear in a crop column but are not crops (compared without "ال").
+COMMON_CROP_NAMES = {
+    "فول": "الفول البلدي",
+}
+
+NON_CROP_TOPICS = frozenset(
+    strip_definite_article(topic)
+    for topic in (
+        "الري", "التربة", "الأسمدة والكمبوست", "الزراعة العضوية", "المكافحة الحيوية",
+        "الكربون والمناخ", "الثروة الحيوانية", "تعريفي بالجمعية", "حلقات تدريبية",
+        "شهادات الكربون", "الأجروفورست",
+    )
+)
 
 
 class AgronomyRAGPipeline:
@@ -173,9 +191,13 @@ class AgronomyRAGPipeline:
         # Farmers write "الفراولة" where the sheet says "فراولة", so compare without the
         # definite article. Several crops also appear under two spellings in the sheet
         # (كلانديولا / الكلانديولا), which then resolve to the same key.
+        # The video catalogue files some videos under a topic in its crop column (الري،
+        # التربة، المكافحة الحيوية ...). Those are subjects, not crops: treating "الري" as a
+        # crop scoped every irrigation question to three videos and returned nothing.
         self._crop_tokens = [
             (crop, [strip_definite_article(token) for token in tokenize(crop, drop_stopwords=False)])
             for crop in self.store.crops()
+            if strip_definite_article(crop.strip()) not in NON_CROP_TOPICS
         ]
 
     def detect_crops(self, query: str) -> list[str]:
@@ -199,6 +221,13 @@ class AgronomyRAGPipeline:
                     found.append((span, crop))
                     break
         if not found:
+            # Short everyday names, tried only when no full crop name matched: a farmer says
+            # "الفول" for faba bean, while "فول الصويا" and "الفول السوداني" match in full above.
+            known = {crop for crop, _tokens in self._crop_tokens}
+            for token in query_tokens:
+                crop = COMMON_CROP_NAMES.get(token)
+                if crop and crop in known:
+                    return [crop]
             return []
         found.sort(reverse=True)
         longest = found[0][0]
@@ -251,10 +280,41 @@ class AgronomyRAGPipeline:
                 pass
 
     def _rebuild_vectors(self, chunks: Iterable[Chunk]) -> None:
-        if not self.vector_enabled:
+        """Bring the vector index in line with the chunks, embedding only what changed.
+
+        A chunk's id is a hash of its source, section and text, so an id already in the
+        collection already has the right embedding. Re-embedding all ~1000 chunks on every
+        start used up the free embedding quota (1000 requests a day) in a few restarts.
+        """
+        if not self.vector_enabled or self.collection is None:
             return
-        self.reset_vectors()
-        self._upsert_vectors(chunks)
+        items = list(chunks)
+        wanted = {chunk.id: chunk for chunk in items}
+        try:
+            existing = set(self.collection.get(include=[])["ids"])
+        except Exception:
+            self.reset_vectors()
+            self._upsert_vectors(items)
+            return
+        stale = sorted(existing - set(wanted))
+        if stale:
+            try:
+                self.collection.delete(ids=stale)
+            except Exception as exc:
+                logger.warning("Could not drop %s stale vectors: %s", len(stale), exc)
+        kept = [wanted[chunk_id] for chunk_id in wanted if chunk_id in existing]
+        if kept:
+            try:
+                # Metadata only: no new embedding is computed for these.
+                self.collection.update(
+                    ids=[chunk.id for chunk in kept],
+                    metadatas=[_sanitize_metadata(chunk.metadata) for chunk in kept],
+                )
+            except Exception as exc:
+                logger.warning("Could not refresh vector metadata: %s", exc)
+        fresh = [chunk for chunk_id, chunk in wanted.items() if chunk_id not in existing]
+        logger.info("Vectors: %s kept, %s new, %s removed", len(kept), len(fresh), len(stale))
+        self._upsert_vectors(fresh)
 
     def _upsert_vectors(self, chunks: Iterable[Chunk]) -> None:
         if not self.vector_enabled or self.collection is None:
@@ -389,6 +449,7 @@ class AgronomyRAGPipeline:
         )
         pool = max(top_k * 4, 20)
 
+        query = expand_with_file_words(query)
         coverage = self.lexical.query_coverage(query)
         detected_crops = self.detect_crops(query)
         gate = check_evidence_gate(query, coverage, crops=detected_crops)
@@ -542,6 +603,47 @@ class AgronomyRAGPipeline:
 
         results.sort(key=lambda item: item["score"], reverse=True)
         return results[:top_k]
+
+    def association_overview(self, limit: int = 3) -> list[dict[str, Any]]:
+        """The association's own description of itself, for "what is EBDA / how do I join".
+
+        Questions about the association carry no crop or agronomic subject, so the evidence
+        gate declines them. The overview passages and one introduction video are returned
+        here directly, in the same shape as retrieve(), so they are cited like any answer.
+        """
+        overview = [
+            chunk for chunk in self.chunks
+            if chunk.get("doc_kind") in ("guide", "record")
+            and "الجمعية المصرية للزراعة الحيوية" in (chunk.get("section") or "")
+        ]
+        videos = [
+            chunk for chunk in self.chunks
+            if chunk.get("doc_kind") == "video" and "تعريفي بالجمعية" in (chunk.get("section") or "")
+        ]
+        picked = overview[: max(limit - 1, 1)] + videos[:1]
+        items: list[dict[str, Any]] = []
+        for rank, chunk in enumerate(picked, start=1):
+            item = {
+                "id": chunk["chunk_id"],
+                "text": chunk["text"],
+                "source": chunk["source"],
+                "doc_kind": chunk["doc_kind"],
+                "crop": chunk["crop"],
+                "axis": chunk["axis"],
+                "axis_label": chunk["axis_label"],
+                "section": chunk["section"],
+                "format": chunk["metadata"].get("format", ""),
+                "source_type": chunk["metadata"].get("source_type", "local_file"),
+                "lexical_score": 0.0,
+                "similarity": None,
+                "score": round(1.0 / rank, 6),
+                "retrievers": ["association_overview"],
+            }
+            for key in ("video_url", "video_title", "video_topic", "video_duration"):
+                if key in chunk["metadata"]:
+                    item[key] = chunk["metadata"][key]
+            items.append(item)
+        return items
 
     # ------------------------------------------------------------------ diagnostics
 
