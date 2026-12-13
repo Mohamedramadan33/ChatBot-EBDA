@@ -402,6 +402,18 @@ def build_view(skin_key: str) -> None:
 
 
 CSS = """
+/* Direction belongs to the words: Arabic reads right to left, English and German left to
+   right, and a Latin product name or a figure inside an Arabic line keeps its own order. */
+#chatbot{direction:rtl;}
+#chatbot .message .md,#chatbot .message .message-content,#chatbot .message p,
+#chatbot .message li,#chatbot .message h1,#chatbot .message h2,#chatbot .message h3,
+#chatbot .message blockquote{
+  unicode-bidi:plaintext !important;text-align:start !important;}
+#chatbot .message .md,#chatbot .message .message-content{direction:rtl;}
+#chatbot .message strong,#chatbot .message b{unicode-bidi:isolate !important;}
+#ask textarea{direction:rtl;text-align:right;}
+#chatbot .placeholder{unicode-bidi:plaintext;text-align:center;}
+
 /* The app is one fixed look: light, on every device, whatever the system prefers. */
 :root,html,body,.gradio-container{color-scheme:light !important;}
 html.dark,html[data-theme="dark"]{color-scheme:light !important;}
