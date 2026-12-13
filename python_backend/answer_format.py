@@ -136,14 +136,16 @@ def format_answer(text: str, language: str = "ar") -> str:
         if line.startswith("\x00CARD"):
             points.append(line)
             continue
+        # A heading: a short line that is only a title, in bold or with a colon, and the
+        # model writes both "**Title:**" and "Title:".
+        plain = _strip_lead_emoji(line.strip("*").strip())
+        if plain.endswith(":") and 2 < len(plain) <= 62:
+            flush()
+            heading = plain.rstrip(":").strip()
+            continue
         if line.startswith("**") and line.endswith("**") and 3 < len(line) <= 70:
             flush()
             heading = _strip_lead_emoji(line.strip("*").strip())
-            continue
-        heading_match = _HEADING.match(line)
-        if heading_match and len(line) <= 70:
-            flush()
-            heading = _strip_lead_emoji(heading_match.group(1))
             continue
         line = _BULLET.sub("", line)
         for piece in _split_points(_strip_lead_emoji(line)):
