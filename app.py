@@ -402,6 +402,47 @@ def build_view(skin_key: str) -> None:
 
 
 CSS = """
+/* The app is one fixed look: light, on every device, whatever the system prefers. */
+:root,html,body,.gradio-container{color-scheme:light !important;}
+html.dark,html[data-theme="dark"]{color-scheme:light !important;}
+
+/* Gradio flips its own variables in dark mode; pin the ones the chat uses. */
+.gradio-container,html.dark .gradio-container,html[data-theme="dark"] .gradio-container{
+  --body-text-color:#16241c !important;
+  --body-text-color-subdued:#4b5b52 !important;
+  --background-fill-primary:#ffffff !important;
+  --background-fill-secondary:#f7fbf8 !important;
+  --block-background-fill:#ffffff !important;
+  --block-label-text-color:#14512f !important;
+  --block-title-text-color:#14512f !important;
+  --border-color-primary:#dce7df !important;
+  --input-background-fill:#ffffff !important;
+  --neutral-50:#ffffff !important; --neutral-100:#f7fbf8 !important;
+  --neutral-200:#eef3ef !important; --neutral-300:#dce7df !important;
+  --neutral-800:#16241c !important; --neutral-900:#14512f !important; --neutral-950:#0f3d24 !important;
+}
+
+/* The two bubbles: dark text on the light fills, in both themes. */
+#chatbot .message-row .message,html.dark #chatbot .message-row .message{color:#16241c !important;}
+#chatbot .message-row.bot-row,html.dark #chatbot .message-row.bot-row{background:#f7fbf8 !important;border-color:#e3ede7 !important;}
+#chatbot .message-row.user-row,html.dark #chatbot .message-row.user-row{background:#e8f3ec !important;border-color:#d6e8dc !important;}
+#chatbot .message-row.user-row .message,#chatbot .message-row.bot-row .message{background:transparent !important;color:#16241c !important;}
+#chatbot .message strong,#chatbot .message b{color:#14512f !important;}
+#chatbot .message a{color:#14512f !important;text-decoration:underline;}
+#chatbot .message code{background:#eef3ef !important;color:#16241c !important;}
+#chatbot .placeholder,#chatbot .message-row .message p{color:inherit !important;}
+#note,html.dark #note{background:#fff4d6 !important;color:#7a5a00 !important;border-color:#f0dfae !important;}
+#lang label[data-testid$="-radio-label"]{background:#ffffff !important;color:#16241c !important;}
+#ask textarea{background:#ffffff !important;color:#16241c !important;}
+body,html{background:#ffffff !important;}
+footer,footer a{color:#4b5b52 !important;}
+/* A phone screen: the bubbles keep their padding and never run edge to edge. */
+@media (max-width:420px){
+  .gradio-container{padding-left:8px !important;padding-right:8px !important;}
+  #chatbot .message-row{padding:9px 10px !important;}
+  #chatbot .message-row .message{font-size:14px !important;line-height:1.6 !important;}
+}
+
     .gradio-container { max-width: 1680px !important; }
     .ebda-col { min-width: 0 !important; }
     footer { display: none !important; }
@@ -410,7 +451,11 @@ THEME = gr.themes.Soft(primary_hue="teal")
 
 
 def build_ui() -> gr.Blocks:
-    with gr.Blocks(title="EBDA — المستشار الزراعي الذكي") as demo:
+    with gr.Blocks(
+        title="EBDA — المستشار الزراعي الذكي",
+        js='() => {\n  const root = document.documentElement;\n  root.classList.remove("dark");\n  root.classList.add("light");\n  root.setAttribute("data-theme", "light");\n  root.style.colorScheme = "light";\n  document.body && (document.body.style.colorScheme = "light");\n  return [];\n}',
+        head="<meta name=\"color-scheme\" content=\"light\">",
+    ) as demo:
         gr.HTML(
             '<div style="direction:rtl;text-align:right;padding:6px 2px 2px">'
             '<div style="font-size:23px;font-weight:800;color:#0f172a">'
