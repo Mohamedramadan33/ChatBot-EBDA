@@ -1,405 +1,159 @@
-"""EBDA advisor — one page, three channel views, one backend.
+"""The advisor as a Gradio app for a free-plan Hugging Face Space, in Arabic, English and German.
 
-WhatsApp, Messenger and a website widget, each with its own skin, all calling the same
-turn function in `python_backend`. The answer is therefore identical across the three;
-only the formatting and the look differ, which is what the channel formatter is for.
+Free personal accounts can only run Gradio Spaces (Docker Spaces need a paid plan), so
+this is the same advisor core behind a Gradio chat: same retrieval, same citations, same
+rate limits, same honesty when the corpus has no answer.
 
-With no `GEMINI_API_KEY` the advisor still works: answers are quoted from the
-association's own files with their sources, and a question the files do not cover is
-refused in plain Arabic instead of being answered from thin air. The banner at the top
-says which mode is running.
-
-Run it:  python app.py     then open http://localhost:7860
+The corpus is the association's own material and sits in this Space's own data folder.
+This Space is private, so the documents are never published.
 """
 from __future__ import annotations
 
-import base64
-import html
-import io
+import json
 import logging
-import mimetypes
 import os
 import re
-import tempfile
+import sys
 import uuid
 from pathlib import Path
-from typing import Any
 
-import inspect
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import gradio as gr
-import uvicorn
-from fastapi import FastAPI
-from PIL import Image
+import httpx
 
-from python_backend import main as backend
-from python_backend.config import settings
-from python_backend.main import (
-    VOICE_NOTE_UNREADABLE,
-    rag_pipeline,
-    registrations,
-    run_advisor_turn,
-)
-from python_backend.media import transcribe_audio
-from python_backend.speech import should_reply_with_voice, synthesize
-from python_backend.weather_advisory import spray_and_irrigation_advisory
+# This Space runs on ZeroGPU hardware, which refuses to start unless the app declares at
+# least one GPU function. Nothing here needs a GPU: the model calls go to Gemini over
+# HTTP, so the probe is never called and never takes a GPU slice.
+try:
+    import spaces  # shipped by the ZeroGPU runtime
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("agripulse.ui")
+    @spaces.GPU
+    def _zerogpu_probe() -> str:
+        return ""
+except ImportError:  # a plain CPU container, where the check does not exist
+    pass
 
+from python_backend.answers import youtube_cards
+from python_backend.corpus_sync import sync as sync_corpus
+from python_backend.i18n import DEMO_LABEL, label_enabled
+from python_backend.rate_limit import key_for, limiter
+from python_backend.main import rag_pipeline, run_advisor_turn
+
+# The corpus is not in this repository: it is pulled from the private dataset at startup.
+CORPUS = sync_corpus()
 BOOT = rag_pipeline.ingest_directory()
-logger.info(
-    "Ready: %s chunks from %s files.", BOOT.get("chunks_upserted"), BOOT.get("files_processed")
-)
+CHUNKS = BOOT.get("chunks_upserted", 0)
+try:
+    print("Corpus sync: " + json.dumps(CORPUS, ensure_ascii=False), flush=True)
+    print(
+        "Corpus: " + json.dumps(
+            {
+                "chunks": CHUNKS,
+                "dropped_banned": BOOT.get("chunks_dropped_banned"),
+                "by_source": rag_pipeline.store.stats()["by_source"],
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+except Exception as exc:  # noqa: BLE001 - a log line must never stop the app
+    print(f"Corpus: stats failed {exc}", flush=True)
 
-# ---------------------------------------------------------------------------
-# Channel skins: same conversation, the way each app actually looks
-# ---------------------------------------------------------------------------
-SKINS: dict[str, dict[str, Any]] = {
-    "whatsapp": {
-        "channel": "whatsapp",
-        "app_name": "EBDA — المستشار الزراعي",
-        "app_sub": "متصل الآن · مرشد الزراعة العضوية",
-        "header_bg": "linear-gradient(180deg,#075E54 0%,#128C7E 100%)",
-        "chat_bg": "#ECE5DD",
-        "user_bg": "#DCF8C6",
-        "user_fg": "#111B21",
-        "bot_bg": "#FFFFFF",
-        "bot_fg": "#111B21",
-        "radius": "8px 0 8px 8px",
-        "bot_radius": "0 8px 8px 8px",
-        "avatar": "🌿",
-        "frame": "#0b141a",
-        "accent": "#128C7E",
-        "placeholder": "اكتب رسالتك على واتساب…",
-        "empty": "ابدأ المحادثة — اسأل عن محصول أو اكتب «القائمة»",
-        "hint": "واتساب · ردود مقصوصة عند 3,950 حرف وتنسيق *عريض*",
+ASSETS = ROOT / "assets"
+
+# Where the answer came from is internal: the farmer reads the advice, and the dashboard
+# and the runtime log keep the trace. Nothing here reaches the chat.
+LOG = logging.getLogger("ebda.answers")
+LOG.setLevel(logging.INFO)
+TRACE_PATH = Path(os.environ.get("SOURCE_TRACE_PATH", ".local_store/source_trace.jsonl"))
+
+
+def log_sources(session_id: str, question: str, lang: str, hits: list[dict]) -> None:
+    """Record what answered this turn, for the association rather than for the farmer."""
+    try:
+        record = {
+            "session_id": session_id,
+            "language": lang,
+            "question": question,
+            "sources": [
+                {
+                    "crop": (hit.get("crop") or "").strip(),
+                    "axis": (hit.get("axis_label") or "").strip(),
+                    "source": (hit.get("source") or "").strip(),
+                    "doc_kind": (hit.get("doc_kind") or "").strip(),
+                    "video_title": (hit.get("video_title") or "").strip(),
+                }
+                for hit in (hits or [])
+            ][:6],
+        }
+        # print, not logging: the Space runtime log keeps what the app prints
+        print("answer_trace " + json.dumps(record, ensure_ascii=False), flush=True)
+        TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with TRACE_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception as exc:  # noqa: BLE001 - logging must never break an answer
+        LOG.warning("answer_trace failed: %s", exc)
+
+ARABIC = re.compile(r"[\u0600-\u06FF]")
+GERMAN_HINTS = {
+    "der", "die", "das", "und", "wie", "was", "für", "ist", "ich", "kann", "mein",
+    "mit", "von", "nicht", "bei", "oder", "eine", "einen", "dem", "den", "zu", "im",
+    "auf", "welche", "wann", "soll", "muss", "brauche", "bekämpfen", "düngen",
+}
+
+TEXT = {
+    "ar": {
+        "title": "مرشد الزراعة العضوية",
+        "note": (
+            "مرشد الزراعة العضوية للجمعية المصرية للزراعة الحيوية. "
+            "ولو سؤال مش عندنا، الرد هيقولك إنه مش لاقيه بدل ما يخمّن."
+        ),
+        "placeholder": "اكتب سؤالك الزراعي هنا...",
+        "send": "إرسال",
+        "empty": "اسأل سؤالاً وستجد الإجابة هنا",
+        "rate": "استنى شوية 🙏 أنا برد على ناس كتير في نفس الوقت. جرّب تاني بعد دقيقة.",
+        "daily": "وصلت لحد الرسايل اليومي بتاعي معاك. جرّب تاني بكرة، أو ابعت سؤال واحد مجمّع.",
     },
-    "messenger": {
-        "channel": "messenger",
-        "app_name": "EBDA Organic",
-        "app_sub": "Facebook Messenger · عادةً يرد خلال دقائق",
-        "header_bg": "linear-gradient(135deg,#0084FF 0%,#A033FF 100%)",
-        "chat_bg": "#F0F2F5",
-        "user_bg": "#0084FF",
-        "user_fg": "#FFFFFF",
-        "bot_bg": "#FFFFFF",
-        "bot_fg": "#050505",
-        "radius": "18px 18px 4px 18px",
-        "bot_radius": "18px 18px 18px 4px",
-        "avatar": "🌱",
-        "frame": "#1c1e21",
-        "accent": "#0084FF",
-        "placeholder": "Aa اكتب رسالة…",
-        "empty": "مرحباً! اسأل عن أي محصول أو مشكلة في أرضك",
-        "hint": "ماسنجر · نص عادي بعناوين ▪ ونقاط • بدون نجوم",
+    "en": {
+        "note": (
+            "The organic farming advisor of the Egyptian Biodynamic Association. "
+            "When a question is not covered, the answer says so instead of guessing."
+        ),
+        "placeholder": "Type your farming question here...",
+        "send": "Send",
+        "empty": "Ask a question and the answer will appear here",
+        "rate": "One moment 🙏 I'm answering several people at once. Try again in a minute.",
+        "daily": "You've reached today's message limit with me. Try again tomorrow, or send one combined question.",
     },
-    "widget": {
-        "channel": "widget",
-        "app_name": "مساعد الجمعية الزراعي",
-        "app_sub": "الموقع الإلكتروني · Economy of Love",
-        "header_bg": "linear-gradient(135deg,#0f766e 0%,#115e59 100%)",
-        "chat_bg": "#F8FAFC",
-        "user_bg": "#0f766e",
-        "user_fg": "#FFFFFF",
-        "bot_bg": "#FFFFFF",
-        "bot_fg": "#0f172a",
-        "radius": "14px 14px 14px 4px",
-        "bot_radius": "14px 14px 14px 4px",
-        "avatar": "🌾",
-        "frame": "#e2e8f0",
-        "accent": "#0f766e",
-        "placeholder": "اسأل عن محصول، ري، تسميد، أو أرسل صورة نبات…",
-        "empty": "أهلاً بك — كيف نساعدك في أرضك اليوم؟",
-        "hint": "الموقع · إجابة منظمة بعناوين ونقاط بمعدلات الفدان",
+    "de": {
+        "note": (
+            "Der Bio-Berater der Ägyptischen Biodynamischen Vereinigung. "
+            "Wenn eine Frage nicht abgedeckt ist, sagt die Antwort das, statt zu raten."
+        ),
+        "placeholder": "Schreib deine Anbaufrage hier...",
+        "send": "Senden",
+        "empty": "Stell eine Frage, dann erscheint die Antwort hier",
+        "rate": "Einen Moment 🙏 Ich antworte gerade mehreren Leuten. Versuch es in einer Minute wieder.",
+        "daily": "Du hast das heutige Nachrichtenlimit erreicht. Versuch es morgen wieder oder schick eine gebündelte Frage.",
     },
 }
 
-ORDER = ["whatsapp", "messenger", "widget"]
-
-
-def _rich(text: str) -> str:
-    """Escape, then apply the little formatting the answer layer emits."""
-    safe = html.escape(text or "")
-    safe = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", safe)
-    safe = re.sub(r"^#{1,6}\s*(.+)$", r"<b>\1</b>", safe, flags=re.MULTILINE)
-    safe = re.sub(r"^\s*[-*]\s+", "• ", safe, flags=re.MULTILINE)
-    safe = re.sub(r"(https?://[^\s<]+)", r'<a href="\1" target="_blank" style="color:inherit">\1</a>', safe)
-    return safe.replace("\n", "<br>")
-
-
-def render_chat(skin_key: str, messages: list[dict[str, str]] | None) -> str:
-    skin = SKINS[skin_key]
-    messages = messages or []
-    rows: list[str] = []
-
-    if not messages:
-        empty = html.escape(str(skin["empty"]))
-        rows.append(
-            '<div style="text-align:center;color:#6b7280;font-size:12px;padding:26px 12px;'
-            'line-height:1.7">' + empty + "</div>"
-        )
-
-    for message in messages:
-        mine = message.get("role") == "user"
-        bg = skin["user_bg"] if mine else skin["bot_bg"]
-        fg = skin["user_fg"] if mine else skin["bot_fg"]
-        radius = skin["radius"] if mine else skin["bot_radius"]
-        side = "flex-end" if mine else "flex-start"
-        avatar = ""
-        if not mine:
-            avatar = (
-                '<div style="width:24px;height:24px;border-radius:50%;background:#fff;'
-                "display:flex;align-items:center;justify-content:center;font-size:13px;"
-                'margin-inline-end:6px;box-shadow:0 1px 2px rgba(0,0,0,.15)">'
-                + str(skin["avatar"])
-                + "</div>"
-            )
-        bubble = (
-            '<div style="max-width:84%%;background:%s;color:%s;padding:9px 12px;border-radius:%s;'
-            'font-size:13px;line-height:1.65;direction:rtl;text-align:right;'
-            'box-shadow:0 1px 1px rgba(0,0,0,.10);word-break:break-word">%s</div>'
-            % (bg, fg, radius, _rich(str(message.get("content", ""))))
-        )
-        rows.append(
-            '<div style="display:flex;justify-content:%s;align-items:flex-end;margin:7px 0">%s%s</div>'
-            % (side, avatar, bubble)
-        )
-
-    body = "".join(rows)
-    is_phone = skin_key in ("whatsapp", "messenger")
-    if is_phone:
-        frame_style = (
-            "border:8px solid %s;border-radius:26px;overflow:hidden;"
-            "box-shadow:0 12px 28px rgba(15,23,42,.18);background:%s"
-            % (skin["frame"], skin["chat_bg"])
-        )
-    else:
-        frame_style = (
-            "border:1px solid %s;border-radius:16px;overflow:hidden;"
-            "box-shadow:0 10px 24px rgba(15,23,42,.12);background:%s"
-            % (skin["frame"], skin["chat_bg"])
-        )
-
-    header = (
-        '<div style="background:%s;color:#fff;padding:11px 14px;display:flex;align-items:center;gap:10px">'
-        '<div style="width:34px;height:34px;border-radius:50%%;background:rgba(255,255,255,.22);'
-        'display:flex;align-items:center;justify-content:center;font-size:17px">%s</div>'
-        '<div style="line-height:1.25"><div style="font-weight:700;font-size:14px">%s</div>'
-        '<div style="font-size:11px;opacity:.85">%s</div></div></div>'
-        % (
-            skin["header_bg"],
-            str(skin["avatar"]),
-            html.escape(str(skin["app_name"])),
-            html.escape(str(skin["app_sub"])),
-        )
-    )
-    hint = (
-        '<div style="background:#ffffff;border-top:1px solid rgba(0,0,0,.06);padding:6px 12px;'
-        'font-size:10.5px;color:#64748b;direction:rtl;text-align:right">%s</div>'
-        % html.escape(str(skin["hint"]))
-    )
-    return (
-        '<div style="%s;direction:rtl">%s'
-        '<div style="height:430px;overflow-y:auto;padding:10px 12px 14px">%s</div>%s</div>'
-        % (frame_style, header, body, hint)
-    )
-
-
-def _image_payload(image_path: str | None) -> tuple[str | None, str]:
-    """Read an uploaded image as base64, converting anything unusual to JPEG."""
-    if not image_path:
-        return None, "image/jpeg"
-    path = Path(image_path)
-    if not path.exists():
-        return None, "image/jpeg"
-    raw = path.read_bytes()
-    mime, _ = mimetypes.guess_type(str(path))
-    if mime in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
-        return base64.b64encode(raw).decode("ascii"), mime
-    with Image.open(path) as image:
-        buffer = io.BytesIO()
-        image.convert("RGB").save(buffer, format="JPEG", quality=88)
-        return base64.b64encode(buffer.getvalue()).decode("ascii"), "image/jpeg"
-
-
-async def _voice_file(answer: str, language: str) -> str | None:
-    """The answer as an MP3 file for the audio player, or None when speech is unavailable."""
-    audio, _ = await synthesize(answer, language)
-    if not audio:
-        return None
-    handle = tempfile.NamedTemporaryFile(prefix="ebda_reply_", suffix=".mp3", delete=False)
-    handle.write(audio)
-    handle.close()
-    return handle.name
-
-
-async def send_turn(
-    skin_key: str,
-    text: str,
-    image_path: str | None,
-    history: list[dict[str, str]] | None,
-    session_id: str,
-    speak: bool = False,
-    file_path: str | None = None,
-    voice_note: bool = False,
-):
-    skin = SKINS[skin_key]
-    history = list(history or [])
-    text = (text or "").strip()
-    image_b64, image_mime = _image_payload(image_path or file_path)
-    if not text and not image_b64:
-        return render_chat(skin_key, history), history, "", session_id, None
-
-    # present_options=False: the farmer types (or speaks) and gets an answer. No menus,
-    # no choice buttons - the guided flow still runs on the messaging channels.
-    turn = await run_advisor_turn(
-        session_id=session_id,
-        user_message=text,
-        channel=str(skin["channel"]),
-        external_user_id="demo-visitor",
-        image_base64=image_b64,
-        image_mime=image_mime,
-        present_options=False,
-    )
-    attachment_note = "📄 ملف مرفق" if image_mime == "application/pdf" else "📷 صورة نبات مرفقة"
-    shown = ("🎤 " + text) if voice_note else text
-    history.append({"role": "user", "content": shown or attachment_note})
-    answer = str(turn.get("answer") or "")
-    history.append({"role": "assistant", "content": answer})
-    voice_path = await _voice_file(str(turn.get("spoken_text") or answer), turn.get("language", "ar")) if should_reply_with_voice(bool(speak)) else None
-    return render_chat(skin_key, history), history, "", session_id, voice_path
-
-
-async def send_voice(
-    skin_key: str,
-    audio_path: str | None,
-    history: list[dict[str, str]] | None,
-    session_id: str,
-):
-    """A recorded voice note is transcribed, then answered exactly like typed text."""
-    skin = SKINS[skin_key]
-    history = list(history or [])
-    if not audio_path:
-        return render_chat(skin_key, history), history, "", session_id, None
-    raw = Path(str(audio_path)).read_bytes()
-    mime, _ = mimetypes.guess_type(str(audio_path))
-    transcript = await transcribe_audio(raw, mime or "audio/wav")
-    if not transcript:
-        history.append({"role": "user", "content": "🎤 رسالة صوتية"})
-        history.append({"role": "assistant", "content": VOICE_NOTE_UNREADABLE["ar"]})
-        return render_chat(skin_key, history), history, "", session_id, None
-    # A voice note is answered with voice too (VOICE_REPLIES=auto).
-    return await send_turn(skin_key, transcript, None, history, session_id, speak=True, voice_note=True)
-
-
-async def send_location(
-    skin_key: str,
-    latitude: float | None,
-    longitude: float | None,
-    label: str,
-    history: list[dict[str, str]] | None,
-):
-    skin = SKINS[skin_key]
-    history = list(history or [])
-    if latitude is None or longitude is None:
-        return render_chat(skin_key, history), history
-    answer = await spray_and_irrigation_advisory(
-        float(latitude), float(longitude), label or "موقع مزرعتي", str(skin["channel"])
-    )
-    history.append(
-        {
-            "role": "user",
-            "content": "📍 موقع مزرعتي: %s (%.3f, %.3f)" % (label or "", float(latitude), float(longitude)),
-        }
-    )
-    history.append({"role": "assistant", "content": answer})
-    return render_chat(skin_key, history), history
-
-
-def reset_chat(skin_key: str):
-    return (
-        render_chat(skin_key, []),
-        [],
-        "",
-        "demo:%s:%s" % (skin_key, uuid.uuid4().hex[:8]),
-        None,
-    )
-
-
-def mode_banner() -> str:
-    if settings.has_gemini():
-        return (
-            '<div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;'
-            'border-radius:12px;padding:10px 14px;font-size:13px;direction:rtl;text-align:right">'
-            "✅ <b>مفتاح Gemini مُهيّأ</b> — الردود مولّدة من أدلة الجمعية، والمصادر بتتسجل في اللوج مش في الرد."
-            "</div>"
-        )
-    return (
-        '<div style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;'
-        'border-radius:12px;padding:10px 14px;font-size:13px;direction:rtl;text-align:right">'
-        "ℹ️ <b>بدون مفتاح Gemini</b> — الردود مقتبسة من أدلة الجمعية نفسها، "
-        "والسؤال اللي مش عندنا بيُرفض بوضوح بدل ما يتألف. الإجابة بتتحسن لو اتضاف مفتاح."
-        "</div>"
-    )
-
-
-def build_view(skin_key: str) -> None:
-    skin = SKINS[skin_key]
-    skin_state = gr.State(value=skin_key)
-    session = gr.State(value="demo:%s:%s" % (skin_key, uuid.uuid4().hex[:8]))
-    history = gr.State(value=[])
-    chat = gr.HTML(value=render_chat(skin_key, []))
-    with gr.Row():
-        box = gr.Textbox(
-            show_label=False,
-            placeholder=str(skin["placeholder"]),
-            lines=1,
-            max_lines=4,
-            scale=5,
-            container=False,
-        )
-        send = gr.Button("إرسال", variant="primary", scale=1, min_width=80)
-    with gr.Row():
-        voice = gr.Audio(
-            label="🎤 أو سجّل سؤالك بصوتك",
-            sources=["microphone"],
-            type="filepath",
-            scale=4,
-        )
-        voice_send = gr.Button("🎤 فرّغ الصوت وابعت", size="sm", scale=1)
-    reply_audio = gr.Audio(label="🔊 الرد بالصوت", type="filepath", interactive=False, autoplay=True)
-    speak = gr.Checkbox(value=False, label="🔊 رد بالصوت على الأسئلة المكتوبة كمان")
-    with gr.Accordion("📷 صورة نبات · 📍 موقع المزرعة", open=False):
-        image = gr.Image(
-            label="ارفع صورة ورقة أو آفة (تشخيص عضوي)",
-            type="filepath",
-            sources=["upload", "webcam"],
-            height=150,
-        )
-        document = gr.File(
-            label="📄 أو ارفع تحليل تربة / مياه (PDF)",
-            file_types=[".pdf"],
-            type="filepath",
-        )
-        with gr.Row():
-            latitude = gr.Number(value=30.6667, label="خط العرض", scale=1)
-            longitude = gr.Number(value=30.0667, label="خط الطول", scale=1)
-        location_label = gr.Textbox(value="النوبارية - البحيرة", label="اسم المنطقة", lines=1)
-        location_button = gr.Button("🌤️ طقس المزرعة وتوقيت الرش", size="sm")
-    reset = gr.Button("🔄 محادثة جديدة", size="sm")
-
-    outputs = [chat, history, box, session, reply_audio]
-    send.click(send_turn, inputs=[skin_state, box, image, history, session, speak, document], outputs=outputs)
-    box.submit(send_turn, inputs=[skin_state, box, image, history, session, speak, document], outputs=outputs)
-    voice_send.click(send_voice, inputs=[skin_state, voice, history, session], outputs=outputs)
-    location_button.click(
-        send_location,
-        inputs=[skin_state, latitude, longitude, location_label, history],
-        outputs=[chat, history],
-    )
-    reset.click(reset_chat, inputs=[skin_state], outputs=outputs)
-
+AXIS = {
+    "ar": {},
+    "en": {
+        "عام": "General", "التسميد": "Fertilizing", "المكافحة": "Pest control",
+        "الري": "Irrigation", "البيئة": "Environment", "البذور": "Seeds",
+        "الحصاد": "Harvest", "بعد الحصاد": "Post-harvest", "الأسئلة الشائعة": "FAQ",
+    },
+    "de": {
+        "عام": "Allgemein", "التسميد": "Düngung", "المكافحة": "Pflanzenschutz",
+        "الري": "Bewässerung", "البيئة": "Umfeld", "البذور": "Saatgut",
+        "الحصاد": "Ernte", "بعد الحصاد": "Nachernte", "الأسئلة الشائعة": "FAQ",
+    },
+}
 
 CSS = """
 /* Direction belongs to the words: Arabic reads right to left, English and German left to
@@ -464,91 +218,323 @@ footer,footer a{color:#4b5b52 !important;}
     width:100% !important;max-width:100% !important;padding:9px 11px !important;}
 }
 
-    .gradio-container { max-width: 1680px !important; }
-    .ebda-col { min-width: 0 !important; }
-    footer { display: none !important; }
+.gradio-container{max-width:880px !important;margin:0 auto !important;}
+#hdr{background:linear-gradient(135deg,#1f6f43,#14512f);color:#fff;border-radius:16px;
+     padding:15px 17px;display:flex;gap:13px;align-items:center;margin-bottom:10px;
+     box-shadow:0 6px 18px rgba(20,60,40,.18);}
+#hdr .mark{width:46px;height:46px;border-radius:13px;background:rgba(255,255,255,.16);
+     display:grid;place-items:center;flex:0 0 auto;animation:float 4s ease-in-out infinite;}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+#hdr h1{margin:0;font-size:18px;font-weight:700;line-height:1.25;color:#ffffff !important;}
+#hdr p{margin:4px 0 0;font-size:12px;opacity:.9;color:#ffffff !important;}
+#note{background:#fff4d6;color:#7a5a00;border:1px solid #f0dfae;border-radius:12px;
+      padding:9px 13px;font-size:12.5px;line-height:1.65;}
+#sendbtn{min-width:52px !important;max-width:52px !important;height:46px !important;
+      align-self:end;border-radius:13px !important;transition:transform .12s ease;
+      background:linear-gradient(135deg,#1f6f43,#14512f) !important;border:0 !important;
+      display:grid !important;place-items:center;}
+#sendbtn:hover{transform:translateY(-1px);}
+.starter{transition:transform .12s ease, box-shadow .12s ease;}
+.starter:hover{transform:translateY(-1px);}
+button.starter{background:#eef6f1 !important;border:1px solid #cfe3d7 !important;color:#14512f !important;
+  border-radius:999px !important;font-size:12.5px !important;font-weight:600 !important;
+  box-shadow:0 1px 2px rgba(20,60,40,.05) !important;}
+button.starter{width:100% !important;flex:1 1 100% !important;text-align:center;}
+button.starter:hover{background:#e2f0e8 !important;border-color:#a9cdb8 !important;}
+@keyframes fadeUp{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+#chatbot .message-row{animation:fadeUp .3s ease-out both;padding:10px 12px !important;
+      border-radius:14px !important;margin:6px 0 !important;}
+#chatbot .message-row.bot-row{background:#f7fbf8;border:1px solid #e3ede7;}
+#chatbot .message-row.user-row{background:#e8f3ec;border:1px solid #d6e8dc;}
+#chatbot .message-row .message{background:transparent !important;box-shadow:none !important;}
+#chatbot{border-radius:16px !important;box-shadow:inset 0 0 0 1px #e6eee8;}
+footer{opacity:.55;font-size:11px;}
+
+/* --- the rest of the surface, so it reads as one product --- */
+#chatbot .message-buttons{opacity:0;transition:opacity .18s ease;}
+#chatbot .message-row:hover .message-buttons{opacity:1;}
+#chatbot .message-buttons .icon-button{background:#ffffff !important;border:1px solid #dce7df !important;
+  border-radius:9px !important;box-shadow:0 1px 2px rgba(20,60,40,.08) !important;}
+#chatbot .message-buttons .icon-button:hover{background:#e8f3ec !important;border-color:#bfdcc9 !important;}
+
+footer[aria-label="Gradio footer navigation"]{margin-top:14px;padding-top:10px;
+  border-top:1px solid #e6eee8;justify-content:center;gap:16px;font-size:11px;opacity:.5;}
+footer[aria-label="Gradio footer navigation"] a{color:#14512f !important;text-decoration:none !important;}
+
+#lang label[data-testid$="-radio-label"]{border:1px solid #dce7df !important;border-radius:999px !important;
+  padding:7px 15px !important;background:#ffffff !important;transition:transform .15s ease, box-shadow .15s ease;
+  font-family:inherit !important;color:#16241c !important;}
+#lang label[data-testid$="-radio-label"]:hover{border-color:#9fc7ae !important;transform:translateY(-1px);}
+#lang label[data-testid$="-radio-label"].selected{background:#1f6f43 !important;border-color:#1f6f43 !important;
+  color:#ffffff !important;box-shadow:0 4px 12px rgba(20,60,40,.2);}
+#lang label[data-testid$="-radio-label"].selected span{color:#ffffff !important;}
+#lang label[data-testid$="-radio-label"] input{position:absolute !important;opacity:0 !important;
+  width:0 !important;height:0 !important;}
+
+#ask label.show_textbox_border{border-radius:14px !important;border:1px solid #dce7df !important;
+  background:#ffffff !important;box-shadow:0 1px 3px rgba(20,60,40,.05);
+  transition:border-color .15s ease, box-shadow .15s ease;}
+#ask label.show_textbox_border:focus-within{border-color:#1f6f43 !important;
+  box-shadow:0 0 0 3px rgba(31,111,67,.13) !important;}
+#ask textarea{font-family:inherit !important;font-size:15px !important;color:#16241c !important;}
+
+.gradio-container button, .gradio-container input, .gradio-container textarea{
+  font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",system-ui,sans-serif !important;}
+
+.progress-text{font-family:inherit !important;color:#14512f !important;font-size:12px !important;}
+.eta-bar{background:linear-gradient(90deg,#1f6f43,#5aa87c) !important;height:3px !important;border-radius:3px !important;}
 """
-THEME = gr.themes.Soft(primary_hue="teal")
+
+HEADER = f"""
+<div id="hdr">
+  <div class="mark">{(ASSETS / 'leaf.svg').read_text(encoding='utf-8')}</div>
+  <div>
+    <h1>مرشد الزراعة العضوية · Organic farming advisor · Bio-Berater</h1>
+    <p>عربي · English · Deutsch &nbsp;|&nbsp; الجمعية المصرية للزراعة الحيوية · Egyptian Biodynamic Association</p>
+  </div>
+</div>
+"""
+
+STARTERS = [
+    ("ar", "أفضل سماد عضوي للبصل؟"),
+    ("en", "Best organic fertilizer for onions?"),
+    ("de", "Bester organischer Dünger für Zwiebeln?"),
+]
 
 
-def build_ui() -> gr.Blocks:
-    with gr.Blocks(
-        title="EBDA — المستشار الزراعي الذكي",
-        js='() => {\n  const root = document.documentElement;\n  root.classList.remove("dark");\n  root.classList.add("light");\n  root.setAttribute("data-theme", "light");\n  root.style.colorScheme = "light";\n  document.body && (document.body.style.colorScheme = "light");\n  return [];\n}',
-        head="<meta name=\"color-scheme\" content=\"light\">",
-    ) as demo:
-        gr.HTML(
-            '<div style="direction:rtl;text-align:right;padding:6px 2px 2px">'
-            '<div style="font-size:23px;font-weight:800;color:#0f172a">'
-            "🌿 المستشار الزراعي الذكي — الجمعية المصرية للزراعة الحيوية (EBDA)</div>"
-            '<div style="font-size:13px;color:#475569;margin-top:4px">'
-            "نفس المحرك في كل قناة: واتساب، ماسنجر، والموقع. اسأل بحرية عن محصول، ري، تسميد، مكافحة، "
-            "أو ارفع صورة ورقة نبات، أو سجّل سؤالك بصوتك — والإجابة دايمًا من الجمعية.</div></div>"
+def detect_language(text: str) -> str:
+    if ARABIC.search(text or ""):
+        return "ar"
+    low = (text or "").lower()
+    if re.search(r"[äöüß]", low):
+        return "de"
+    words = re.findall(r"[a-zäöüß]+", low)
+    if sum(1 for w in words if w in GERMAN_HINTS) >= 2:
+        return "de"
+    return "en"
+
+
+def limit_message(reason: str, lang: str) -> str:
+    if reason == "per_day" or reason == "global_day":
+        return TEXT[lang]["daily"]
+    return TEXT[lang]["rate"]
+
+
+async def respond(message: str, history: list, session_id: str):
+    history = list(history or [])
+    text = (message or "").strip()
+    if not text:
+        return history, ""
+
+    lang = detect_language(text)
+    limit_key = key_for("gradio", session_id)
+    if not limiter.allow(limit_key):
+        history.append({"role": "user", "content": text})
+        history.append({"role": "assistant", "content": limit_message("per_minute", lang)})
+        return history, ""
+
+    turn = await run_advisor_turn(
+        session_id=session_id,
+        user_message=text,
+        channel="web",
+        external_user_id=session_id,
+    )
+    answer = (turn.get("answer") or "").strip()
+
+    # the core appends its demo label in Arabic whatever the answer's language, and the
+    # model sometimes echoes it too: drop every copy and append the right one
+    for label in DEMO_LABEL.values():
+        answer = answer.replace(label, "").strip()
+    if label_enabled():
+        answer = f"{answer}\n\n{DEMO_LABEL[lang]}"
+    # main no longer writes a disclaimer into the answer, so there is nothing to swap for
+    # the other languages here: the answer arrives in the language of the question and
+    # closes with the engineer line when it applies.
+
+    answer = youtube_cards(answer)
+    log_sources(session_id, text, lang, turn.get("retrieved") or [])
+
+    history.append({"role": "user", "content": text})
+    history.append({"role": "assistant", "content": answer})
+    return history, ""
+
+
+def switch_language(choice: str):
+    lang = "en" if str(choice).lower().startswith("en") else ("de" if str(choice).lower().startswith("de") else "ar")
+    ui = TEXT[lang]
+    direction = "ltr" if lang in {"en", "de"} else "rtl"
+    align = "left" if lang in {"en", "de"} else "right"
+    style = gr.update(
+        value=(
+            f"<style>#chatbot{{direction:{direction};}}"
+            f"#chatbot .message .md,#chatbot .message .message-content{{direction:{direction};}}"
+            f"#chatbot .message p,#chatbot .message li,#chatbot .message strong"
+            f"{{unicode-bidi:plaintext;text-align:start;}}"
+            f"#ask textarea{{direction:{direction};text-align:{align};}}</style>"
         )
-        gr.HTML(mode_banner())
-        with gr.Row(equal_height=False):
-            for skin_key in ORDER:
-                with gr.Column(elem_classes="ebda-col", scale=1):
-                    build_view(skin_key)
-        with gr.Accordion("📋 المزارعون المسجلون (تدفق التسجيل في نفس المحرك)", open=False):
-            table = gr.Dataframe(
-                headers=[
-                    "رقم العضوية",
-                    "الاسم",
-                    "التليفون",
-                    "المحافظة",
-                    "المساحة والري",
-                    "المحاصيل",
-                    "الدعم",
-                ],
-                interactive=False,
-            )
-            refresh = gr.Button("تحديث", size="sm")
-
-            def _rows() -> list[list[str]]:
-                return [
-                    [
-                        str(row.get("registration_id", "")),
-                        str(row.get("full_name", "")),
-                        str(row.get("phone", "")),
-                        str(row.get("governorate", "")),
-                        str(row.get("land_and_irrigation", "")),
-                        str(row.get("crops", "")),
-                        str(row.get("support_needed", "")),
-                    ]
-                    for row in registrations.list_confirmed()
-                ]
-
-            refresh.click(_rows, outputs=[table])
-    return demo
+    )
+    return (
+        style,
+        gr.update(placeholder=ui["placeholder"], rtl=(lang == "ar")),
+        gr.update(value=f'<div id="note">{ui["note"]}</div>'),
+        gr.update(value=""),
+    )
 
 
-demo = build_ui()
-app = FastAPI(title="EBDA advisor")
+
+def _spoken_language_hint(lang: str) -> str:
+    return {"ar": "ar", "en": "en", "de": "de"}.get(lang, "ar")
 
 
-@app.get("/api/health")
-def health() -> dict[str, Any]:
-    return {
-        "status": "ok",
-        "chunks": BOOT.get("chunks_upserted"),
-        "files": BOOT.get("files_processed"),
-        "gemini_configured": settings.has_gemini(),
-        "generation_model": settings.generation_model,
-        "generation_error": backend.GENERATION_ERROR,
-        "retrieval": rag_pipeline.status(),
-    }
+async def respond_media(audio_path, image_path, history: list, session_id: str):
+    """A spoken question, a photographed page, or both.
+
+    The words the microphone heard are shown first, so the farmer can see what was
+    understood before reading the answer. A photo is answered from the same files as a
+    typed question: the model describes what it sees and the corpus supplies the advice.
+    """
+    history = list(history or [])
+    heard = ""
+    if audio_path:
+        try:
+            from python_backend.media import transcribe_audio
+
+            raw = Path(audio_path).read_bytes()
+            suffix = Path(audio_path).suffix.lower() or ".wav"
+            mime = {
+                ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg",
+                ".m4a": "audio/mp4", ".webm": "audio/webm", ".flac": "audio/flac",
+            }.get(suffix, "audio/wav")
+            heard = await transcribe_audio(raw, mime_type=mime)
+        except Exception as exc:  # a failed transcription must not swallow the photo
+            print(f"Transcription failed: {type(exc).__name__}: {exc}", flush=True)
+            heard = ""
+        if heard:
+            history.append({"role": "user", "content": f"🎤 {heard}"})
+        else:
+            history.append({"role": "user", "content": "🎤 (الصوت ما اتسمعش)"})
+
+    # No placeholder wording of our own: a phrase like "شوف الصورة" reads as a request for
+    # a video ("شوف" is a watch word) and sends a photo question down the video path.
+    question = heard or ""
+    if image_path:
+        history.append({"role": "user", "content": "📷 صورة مرفقة"})
+
+    image_b64 = ""
+    image_mime = "image/jpeg"
+    if image_path:
+        import base64 as _b64
+
+        data = Path(image_path).read_bytes()
+        suffix = Path(image_path).suffix.lower()
+        image_mime = {
+            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp", ".heic": "image/heic",
+        }.get(suffix, "image/jpeg")
+        image_b64 = _b64.b64encode(data).decode()
+
+    if not question and not image_b64:
+        history.append({"role": "assistant", "content": "ابعت سؤال بالصوت أو صورة، وأنا أرد."})
+        return history, None, None
+
+    turn = await run_advisor_turn(
+        session_id=session_id,
+        user_message=question,
+        channel="web",
+        external_user_id=session_id,
+        image_base64=image_b64 or None,
+        image_mime=image_mime,
+    )
+    answer = (turn.get("answer") or "").strip()
+    for label in DEMO_LABEL.values():
+        answer = answer.replace(label, "").strip()
+    answer = youtube_cards(answer)
+    history.append({"role": "assistant", "content": answer})
+    return history, None, None
 
 
-_mount_kwargs: dict[str, Any] = {}
-_mount_params = inspect.signature(gr.mount_gradio_app).parameters
-if "css" in _mount_params:
-    _mount_kwargs["css"] = CSS
-if "theme" in _mount_params:
-    _mount_kwargs["theme"] = THEME
+with gr.Blocks(
+    title="Organic farming advisor",
+) as demo:
+    gr.HTML(HEADER)
+    session = gr.State(lambda: str(uuid.uuid4()))
 
-app = gr.mount_gradio_app(app, demo, path="/", **_mount_kwargs)
+    if CHUNKS:
+        note_html = f'<div id="note">{TEXT["ar"]["note"]}</div>'
+    else:
+        note_html = (
+            '<div id="note">المحتوى لسه مش متحمّل على النسخة دي. '
+            "The content is not loaded on this copy yet.</div>"
+        )
+    note = gr.HTML(note_html)
+    direction = gr.HTML("")
+    language = gr.Radio(
+        choices=["العربية", "English", "Deutsch"],
+        value="العربية",
+        label="اللغة / Language / Sprache",
+        show_label=True,
+        elem_id="lang",
+    )
+
+    chatbot = gr.Chatbot(
+        elem_id="chatbot",
+        height=420,
+        show_label=False,
+        sanitize_html=False,
+        avatar_images=(str(ASSETS / "user.svg"), str(ASSETS / "bot.svg")),
+        placeholder=TEXT["ar"]["empty"],
+    )
+
+    with gr.Row():
+        textbox = gr.Textbox(
+            elem_id="ask",
+            placeholder=TEXT["ar"]["placeholder"],
+            show_label=False,
+            container=False,
+            scale=9,
+            rtl=True,
+            autofocus=True,
+        )
+        send = gr.Button(
+            "",
+            elem_id="sendbtn",
+            icon=str(ASSETS / "send.svg"),
+            scale=1,
+            variant="primary",
+        )
+
+    with gr.Row():
+        audio_in = gr.Audio(
+            sources=["microphone", "upload"],
+            type="filepath",
+            label="🎤 اسأل بصوتك / Ask by voice",
+        )
+        image_in = gr.Image(
+            type="filepath",
+            label="📷 صورة ورقة أسئلة أو نبات / Photo",
+        )
+        media_send = gr.Button("إرسال الصوت/الصورة", variant="secondary", scale=1)
+
+    with gr.Row():
+        starters = [
+            gr.Button(label, size="sm", variant="secondary", elem_classes=["starter"])
+            for _, label in STARTERS
+        ]
+
+    language.change(switch_language, inputs=[language], outputs=[direction, textbox, note, send])
+
+    outputs = [chatbot, textbox]
+    inputs = [textbox, chatbot, session]
+    send.click(respond, inputs=inputs, outputs=outputs)
+    textbox.submit(respond, inputs=inputs, outputs=outputs)
+    media_send.click(
+        respond_media,
+        inputs=[audio_in, image_in, chatbot, session],
+        outputs=[chatbot, audio_in, image_in],
+    )
+
+    for button, (_, text) in zip(starters, STARTERS):
+        button.click(lambda t=text: t, outputs=textbox).then(respond, inputs=inputs, outputs=outputs)
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT") or os.environ.get("GRADIO_SERVER_PORT") or "7860")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    demo.launch(css=CSS, js='() => {\n  const root = document.documentElement;\n  root.classList.remove("dark");\n  root.classList.add("light");\n  root.setAttribute("data-theme", "light");\n  root.style.colorScheme = "light";\n  document.body && (document.body.style.colorScheme = "light");\n  return [];\n}', head='<meta name="color-scheme" content="light">')
