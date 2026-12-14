@@ -437,6 +437,29 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
         history.append({"role": "assistant", "content": "ابعت سؤال بالصوت أو صورة، وأنا أرد."})
         return history, None, None
 
+    # Nothing is answered from a photo before it is known what the photo is: a document with
+    # personal details is refused here, before it is sent anywhere for an answer.
+    if image_b64 and not heard:
+        try:
+            from python_backend.media import classify_image
+
+            kind = await classify_image(Path(image_path).read_bytes(), mime_type=image_mime)
+        except Exception as exc:
+            print(f"Image classification failed: {type(exc).__name__}: {exc}", flush=True)
+            kind = "OTHER"
+        print(f"Image kind: {kind}", flush=True)
+        if kind in {"DOCUMENT", "OTHER"}:
+            refusal = (
+                "الصور دي مش من نوع اللي بنقبله. بنقبل صور نباتات أو أوراق فيها أسئلة زراعية بس — "
+                "من غير وثائق أو بيانات شخصية.\n\n"
+                "This kind of image is not accepted. Only plant photos or sheets of farming questions — "
+                "no documents or personal data.\n\n"
+                "Diese Art von Bild wird nicht angenommen. Nur Pflanzenfotos oder Blätter mit "
+                "landwirtschaftlichen Fragen — keine Dokumente oder persönlichen Daten."
+            )
+            history.append({"role": "assistant", "content": refusal})
+            return history, None, None
+
     # A photographed sheet holds several questions. Each one is retrieved on its own, so the
     # varieties question is answered from the varieties page and not from the planting dates.
     written: list[str] = []
@@ -544,6 +567,15 @@ with gr.Blocks(
             label="📷 صورة ورقة أسئلة أو نبات / Photo",
         )
         media_send = gr.Button("إرسال الصوت/الصورة", variant="secondary", scale=1)
+
+    gr.Markdown(
+        "⚠️ الصوت والصور بيتبعتوا لـGoogle (Gemini) للمعالجة. متـرفعش وثائق أو صور فيها بيانات شخصية.\n\n"
+        "⚠️ Voice and images are sent to Google (Gemini) for processing. Do not upload documents or "
+        "photos that contain personal data.\n\n"
+        "⚠️ Audio und Bilder werden zur Verarbeitung an Google (Gemini) gesendet. Keine Dokumente oder "
+        "Fotos mit persönlichen Daten hochladen.",
+        elem_id="privacy-note",
+    )
 
     with gr.Row():
         starters = [
