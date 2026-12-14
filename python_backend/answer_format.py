@@ -138,9 +138,53 @@ def isolate_runs(line: str) -> str:
     return "".join(pieces)
 
 
+# --------------------------------------------------------------------- source traces
+# A chunk carries where it came from: a header line ("مستند — صفحة 7.3 | المصدر: x.pdf"),
+# a sheet column label ("عمود_15:"), the workbook's own name. That is bookkeeping for the
+# association, not advice for a farmer, so it is removed from every answer before it is
+# laid out. The advice itself is untouched.
+_SOURCE_HEADER = re.compile(
+    r"^\s*(?:مستند|شيت|سجل جدول|سجل معرفي|دليل الجمعية|ملف نصي|سؤال شائع|document|sheet|record)\b.*$",
+    re.IGNORECASE,
+)
+_SOURCE_TAIL = re.compile(r"\s*\|\s*(?:المصدر|source)\s*:[^\n|]*", re.IGNORECASE)
+_SOURCE_FIELD = re.compile(r"\b(?:المصدر|source)\s*:\s*[^\n|]*", re.IGNORECASE)
+_FILE_NAME = re.compile(r"[\w\u0600-\u06FF()\-]+\.(?:pdf|xlsx|xls|csv|docx|doc|txt|md|json)\b", re.IGNORECASE)
+_COLUMN_LABEL = re.compile(r"\bعمود\s*[_\-]?\s*\d+\s*:?")
+_PAGE_REF = re.compile(r"\bصفحة\s*\d+(?:\.\d+)?\s*(?:من\s*\d+)?")
+_PATH = re.compile(r"(?:[\w.\-]+/)+[\w.\-]+\.(?:pdf|xlsx|xls|csv|docx|txt|md|json)", re.IGNORECASE)
+_SOURCES_BLOCK = re.compile(r"(?:^|\n)\s*(?:\*\*)?(?:المصادر|Sources|Quellen)(?:\*\*)?\s*:[\s\S]*$", re.IGNORECASE)
+_LEFTOVER = re.compile(r"(?:^|(?<=\s))[|—–]+\s*(?=$|\s)")
+
+
+def strip_source_traces(text: str) -> str:
+    """The answer without any trace of which file, sheet, page or column it came from."""
+    body = _SOURCES_BLOCK.sub("", text or "")
+    body = _SOURCE_TAIL.sub("", body)
+    body = _SOURCE_FIELD.sub("", body)
+    lines = []
+    for line in body.split("\n"):
+        # A chunk's first line is its citation header; the emoji in front of it is ours.
+        if _SOURCE_HEADER.match(_LEAD_EMOJI.sub("", line)):
+            continue
+        had_file_name = bool(_FILE_NAME.search(line))
+        line = _PATH.sub("", line)
+        line = _FILE_NAME.sub("", line)
+        line = _COLUMN_LABEL.sub("", line)
+        line = _PAGE_REF.sub("", line)
+        line = _LEFTOVER.sub(" ", line)
+        line = re.sub(r"[ \t]{2,}", " ", line).strip()
+        line = re.sub(r"^[:،,؛\-]+\s*", "", line).strip()
+        # A line that was nothing but a file title leaves a fragment behind; drop it.
+        if had_file_name and len(_LEAD_EMOJI.sub("", line).split()) <= 4:
+            continue
+        lines.append(line)
+    cleaned = "\n".join(lines)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
 def format_answer(text: str, language: str = "ar") -> str:
     """One point per line, an emoji that fits, short lines, a blank line between sections."""
-    body = (text or "").strip()
+    body = strip_source_traces(text)
     if not body:
         return ""
     # A YouTube card is markup, not prose: keep those blocks untouched.
@@ -227,7 +271,8 @@ def format_answer(text: str, language: str = "ar") -> str:
 
 def for_speech(text: str) -> str:
     """The same answer for the reader: plain sentences, no emoji, no markdown, no bullets."""
-    body = _HTML.sub(" ", text or "")
+    body = strip_source_traces(text)
+    body = _HTML.sub(" ", body)
     body = _MD_BOLD.sub(lambda m: m.group(1) or m.group(2) or "", body)
     body = _EMOJI_RE.sub("", body)
     sentences: list[str] = []
