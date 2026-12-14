@@ -292,7 +292,7 @@ _SAME_MONTH_RANGE = re.compile(
 # A PDF that lays a range out right-to-left can hand back "كل 12 7يوم" for "كل 7-12 يوم".
 # Two bare numbers in a row before a unit are that case and nothing else.
 _SPLIT_RANGE = re.compile(
-    r"(\d+)\s+(\d+)(?=\s?(?:يوم|شهر|أسبوع|اسبوع|سم|كجم|كيلو|طن|جرام|لتر|م3))"
+    r"(\d+)\s+(\d+)(?=\s?(?:يوم|یوم|شهر|شھر|أسبوع|اسبوع|سم|كجم|كیلو|كيلو|طن|جرام|لتر|م3))"
 )
 _BRACKET_NOTE = re.compile(r"^\s*\[[^\]\n]{0,80}\]\s*$")
 
@@ -324,6 +324,9 @@ def clean_model_text(text: str, question: str = "") -> str:
     body = _META_NOTE.sub("", text or "")
     for wrong, right in _OCR_GLITCHES:
         body = body.replace(wrong, right)
+    # Invisible joiners sit inside words in extracted PDF text and stop a unit from being
+    # recognised next to its number.
+    body = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", body)
     body = _SPLIT_RANGE.sub(_repair_split_range, body)
     # A bracketed chunk label ("[فيديو إرشادي EBDA]") is bookkeeping, not a sentence.
     body = "\n".join(

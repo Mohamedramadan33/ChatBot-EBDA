@@ -119,6 +119,25 @@ _URL = re.compile(r"https?://\S+")
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
 
 
+
+# "كل 12 7يوم" is a range the PDF laid out right-to-left. Two bare numbers before a unit are
+# that case and nothing else, so the shorter one leads. Applied here as well as in the answer
+# cleaner: this is the last pass every answer goes through.
+_SPLIT_RANGE = re.compile(
+    r"(\d+)\s+(\d+)(?=\s?(?:يوم|یوم|شهر|شھر|أسبوع|اسبوع|سم|كجم|كیلو|كيلو|طن|جرام|لتر|م3))"
+)
+_BIDI_MARKS = re.compile(r"[\u200b\u200c\u200d\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def repair_split_ranges(line: str) -> str:
+    line = _BIDI_MARKS.sub("", line)
+
+    def _fix(match: "re.Match[str]") -> str:
+        first, second = int(match.group(1)), int(match.group(2))
+        return f"{second}-{first} " if first > second else match.group(0)
+
+    return _SPLIT_RANGE.sub(_fix, line)
+
 def isolate_runs(line: str) -> str:
     """Keep figures and Latin names in their own order inside an Arabic line.
 
@@ -272,13 +291,18 @@ def format_answer(text: str, language: str = "ar") -> str:
             if point.startswith(CONTINUATION):
                 rendered.append(f"   {point.lstrip(CONTINUATION)}")
                 continue
-            rendered.append(isolate_runs(f"{pick_emoji(point)} {point}"))
+            rendered.append(isolate_runs(repair_split_ranges(f"{pick_emoji(point)} {point}")))
         if name:
             rendered.append("")
     # A stray bold marker the model left unclosed would print as literal asterisks.
     balanced = [line if line.count("**") % 2 == 0 else line.replace("**", "") for line in rendered]
     # A line that is nothing but an emoji is decoration left over from the model.
-    balanced = [line for line in balanced if _LEAD_EMOJI.sub("", line).strip() or not line.strip()]
+    _BIDI = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b]")
+    balanced = [
+        line
+        for line in balanced
+        if _LEAD_EMOJI.sub("", _BIDI.sub("", line)).strip() or not line.strip()
+    ]
     out = "\n".join(balanced).strip()
     return re.sub(r"\n{3,}", "\n\n", out)
 
