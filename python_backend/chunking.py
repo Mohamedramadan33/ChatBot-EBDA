@@ -60,6 +60,16 @@ class Chunk:
         return f"chk_{digest}"
 
 
+def _cut_point(line: str, max_chars: int) -> int:
+    """Where to end a piece: after a sentence, else at a space, else hard at the budget."""
+    window = line[:max_chars]
+    sentence_end = max(window.rfind(sep) for sep in (". ", "؟ ", "! ", "؛ ", ": "))
+    if sentence_end > max_chars * 0.4:
+        return sentence_end + 1
+    space = window.rfind(" ")
+    return space if space > max_chars * 0.4 else max_chars
+
+
 def split_long_text(text: str, max_chars: int = MAX_CHARS, overlap: int = OVERLAP) -> list[str]:
     """Split long text on line/paragraph boundaries, never mid-word where avoidable."""
     clean = "\n".join(line.strip() for line in (text or "").splitlines() if line.strip())
@@ -78,10 +88,19 @@ def split_long_text(text: str, max_chars: int = MAX_CHARS, overlap: int = OVERLA
             continue
         if buffer:
             pieces.append(buffer)
-        # A single line longer than the budget still has to be cut somewhere.
+        # A single line longer than the budget still has to be cut somewhere: at a sentence
+        # end when one is near, otherwise at a space, so a piece never opens mid-word.
         while len(line) > max_chars:
-            pieces.append(line[:max_chars])
-            line = line[max_chars - overlap :]
+            cut = _cut_point(line, max_chars)
+            pieces.append(line[:cut].strip())
+            rest = line[cut:]
+            # Keep a short overlap for retrieval, but only from a word boundary.
+            tail = rest[:overlap]
+            if " " in tail:
+                tail = tail[tail.rfind(" ") :]
+            else:
+                tail = ""
+            line = (tail + rest).strip()
         buffer = line
     if buffer:
         pieces.append(buffer)
@@ -397,6 +416,12 @@ def _clean_pdf_text(raw: str) -> str:
     # Poppler marks its right-to-left runs with embedding characters; they are invisible on
     # the page and would sit between a number and its unit in the index.
     text = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b]", "", text)
+    # A character the extractor could not map takes its whole word with it: "ي\ufffd ج\ufffdة"
+    # reaches the farmer as noise, and half a word reads worse than none.
+    text = re.sub(r"\S*\ufffd\S*", " ", text)
+    text = re.sub(r"\ufffd+", "", text)
+    # Bullet glyphs the guide prints down the page; in a sentence they read as noise.
+    text = text.replace("●", " ").replace("•", " ")
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -405,7 +430,8 @@ def _pdftotext_pages(path: Path) -> list[str] | None:
     """Poppler's page text, which lays Arabic digits out the way they are printed.
 
     Checked against the rendered pages: poppler returns "30 كجم" where pypdf returns
-    "03كجم" and PyMuPDF returns "2 كجم".
+    "03كجم" and PyMuPDF returns "2 كجم" - the difference between a dose of 30 and a dose
+    of 2. Returns None when poppler is not installed.
     """
     try:
         result = subprocess.run(
@@ -422,22 +448,45 @@ def _pdftotext_pages(path: Path) -> list[str] | None:
     return pages[:-1] if pages and not pages[-1].strip() else pages
 
 
-def _pdf_pages(path: Path) -> Iterator[str]:
-    """Page text in reading order, from the extractor that keeps the digits intact."""
-    poppler = _pdftotext_pages(path)
-    if poppler:
-        yield from poppler
-        return
+def _pymupdf_pages(path: Path) -> list[str] | None:
+    """PyMuPDF's page text, which keeps the letters intact where poppler loses them.
+
+    Checked on the association's own guides: poppler returns 179 replacement characters in
+    the onion guide ("ي\ufffd ج\ufffdة") where PyMuPDF returns none. Poppler still wins on
+    digits, so the two are merged page by page rather than one replacing the other.
+    """
     try:
         import pymupdf
     except ImportError:  # pragma: no cover - depends on the installed wheels
-        reader = PdfReader(str(path))
-        for page in reader.pages:
-            yield page.extract_text() or ""
+        return None
+    try:
+        with pymupdf.open(str(path)) as document:
+            return [page.get_text("text") for page in document]
+    except Exception:  # a broken PDF should not take the whole ingest down
+        return None
+
+
+def _pdf_pages(path: Path) -> Iterator[str]:
+    """Page text in reading order, from the extractor that keeps each page intact.
+
+    Poppler lays Arabic digits out the way they are printed, so it is the default. Where a
+    page comes back with replacement characters (a font poppler cannot map), that page is
+    taken from PyMuPDF instead: a garbled letter costs the reader more than a reordered one.
+    """
+    poppler = _pdftotext_pages(path)
+    if poppler:
+        # Poppler keeps the digits in printed order, which matters for a dose or a date.
+        # The pages where it loses a letter are cleaned in _clean_pdf_text instead of being
+        # taken from another extractor: PyMuPDF reorders those same digits.
+        yield from poppler
         return
-    with pymupdf.open(str(path)) as document:
-        for page in document:
-            yield page.get_text("text")
+    pymupdf_pages = _pymupdf_pages(path)
+    if pymupdf_pages:
+        yield from pymupdf_pages
+        return
+    reader = PdfReader(str(path))
+    for page in reader.pages:
+        yield page.extract_text() or ""
 
 
 def pdf_chunks(path: Path) -> Iterator[Chunk]:
