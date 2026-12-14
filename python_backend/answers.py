@@ -289,9 +289,46 @@ _SAME_MONTH_RANGE = re.compile(
 )
 
 
-def clean_model_text(text: str) -> str:
+# A PDF that lays a range out right-to-left can hand back "كل 12 7يوم" for "كل 7-12 يوم".
+# Two bare numbers in a row before a unit are that case and nothing else.
+_SPLIT_RANGE = re.compile(
+    r"(\d+)\s+(\d+)(?=\s?(?:يوم|شهر|أسبوع|اسبوع|سم|كجم|كيلو|طن|جرام|لتر|م3))"
+)
+_BRACKET_NOTE = re.compile(r"^\s*\[[^\]\n]{0,80}\]\s*$")
+
+
+def _repair_split_range(match: "re.Match[str]") -> str:
+    first, second = int(match.group(1)), int(match.group(2))
+    if first > second:
+        return f"{second}-{first} "
+    return match.group(0)
+
+
+_OCR_GLITCHES = (
+    ("وكجم", "كجم"), ("و كجم", "كجم"), ("وكيلو", "كيلو"), ("وكجم/", "كجم/"),
+)
+
+
+def _question_words(question: str) -> set[str]:
+    words = set()
+    for term in re.findall(r"[\w\u0600-\u06FF]{2,}", (question or "").lower()):
+        if term.startswith("ال"):
+            term = term[2:]
+        if term not in {"ما", "هو", "هي", "ايه", "إيه", "عن", "في", "من", "على", "كيف", "ازاي", "إزاي"}:
+            words.add(term)
+    return words
+
+
+def clean_model_text(text: str, question: str = "") -> str:
     """The answer without our own bookkeeping and without a date range that contradicts itself."""
     body = _META_NOTE.sub("", text or "")
+    for wrong, right in _OCR_GLITCHES:
+        body = body.replace(wrong, right)
+    body = _SPLIT_RANGE.sub(_repair_split_range, body)
+    # A bracketed chunk label ("[فيديو إرشادي EBDA]") is bookkeeping, not a sentence.
+    body = "\n".join(
+        line for line in body.splitlines() if not _BRACKET_NOTE.match(line)
+    )
     # Drop the broken clause, not the line: the line usually carries a second, correct date.
     out: list[str] = []
     for line in body.splitlines():
@@ -306,13 +343,27 @@ def clean_model_text(text: str) -> str:
                     stop = min(stop, at + 1)
             line = (line[:start] + tail[stop:]).strip(" ،؛.")
         out.append(line)
-    return "\n".join(out).strip()
+    # The opening heading has to describe the question. A heading that shares no word with
+    # it ("الزراعة (محصول البصل)" over a watering answer) mislabels the whole answer.
+    words = _question_words(question)
+    if words:
+        for index, line in enumerate(out):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("**") and stripped.endswith("**"):
+                heading = re.sub(r"[*:_()\[\]]", " ", stripped).lower()
+                if not any(word in heading for word in words):
+                    out[index] = ""
+            break
+    return "\n".join(line for line in out if line.strip() or line == "").strip()
 
 def finalize_answer(
     raw_answer: str,
     hits: list[dict[str, Any]],
     channel: str = "widget",
     language: str = "ar",
+    question: str = "",
 ) -> dict[str, Any]:
     """Attach the citations. An answer the files do not cover is left as the model wrote it.
 
@@ -325,7 +376,7 @@ def finalize_answer(
     has_evidence = bool(hits)
     # The check runs whether or not the files answered: an answer written from general
     # knowledge has no source for any figure either.
-    answer = clean_model_text(answer)
+    answer = clean_model_text(answer, question)
     answer = strip_unsourced_numbers(answer, hits, language=lang)
     # One idea per line, an emoji that fits, short lines: the shape of an answer on a phone.
     answer = format_answer(answer, language=lang)
