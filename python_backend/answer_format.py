@@ -144,12 +144,12 @@ def isolate_runs(line: str) -> str:
 # association, not advice for a farmer, so it is removed from every answer before it is
 # laid out. The advice itself is untouched.
 _SOURCE_HEADER = re.compile(
-    r"^\s*(?:مستند|شيت|سجل جدول|سجل معرفي|دليل الجمعية|ملف نصي|سؤال شائع|document|sheet|record)\b.*$",
+    r"^\s*(?:مستند|شيت|سجل جدول|سجل معرفي|دليل الجمعية|ملف نصي|سؤال شائع|document|sheet|record)\b[^|\n]*\|?",
     re.IGNORECASE,
 )
-_SOURCE_TAIL = re.compile(r"\s*\|\s*(?:المصدر|source)\s*:[^\n|]*", re.IGNORECASE)
-_SOURCE_FIELD = re.compile(r"\b(?:المصدر|source)\s*:\s*[^\n|]*", re.IGNORECASE)
-_FILE_NAME = re.compile(r"[\w\u0600-\u06FF()\-]+\.(?:pdf|xlsx|xls|csv|docx|doc|txt|md|json)\b", re.IGNORECASE)
+_SOURCE_TAIL = re.compile(r"\s*\|\s*(?:المصدر|source)\s*:\s*\S*", re.IGNORECASE)
+_SOURCE_FIELD = re.compile(r"\b(?:المصدر|source)\s*:\s*\S*", re.IGNORECASE)
+_FILE_NAME = re.compile(r"[\w\u0600-\u06FF()\-]+\s?\.\s?(?:pdf|xlsx|xls|csv|docx|doc|txt|md|json)\b", re.IGNORECASE)
 _COLUMN_LABEL = re.compile(r"\bعمود\s*[_\-]?\s*\d+\s*:?")
 _PAGE_REF = re.compile(r"\bصفحة\s*\d+(?:\.\d+)?\s*(?:من\s*\d+)?")
 _PATH = re.compile(r"(?:[\w.\-]+/)+[\w.\-]+\.(?:pdf|xlsx|xls|csv|docx|txt|md|json)", re.IGNORECASE)
@@ -160,14 +160,20 @@ _LEFTOVER = re.compile(r"(?:^|(?<=\s))[|—–]+\s*(?=$|\s)")
 def strip_source_traces(text: str) -> str:
     """The answer without any trace of which file, sheet, page or column it came from."""
     body = _SOURCES_BLOCK.sub("", text or "")
-    body = _SOURCE_TAIL.sub("", body)
-    body = _SOURCE_FIELD.sub("", body)
+    # Bidi isolates are added when a line is laid out; a text that arrives with them already
+    # in place (a re-formatted answer) still has to be readable by the patterns below.
+    body = re.sub(r"[\u2066-\u2069\u200e\u200f]", "", body)
     lines = []
     for line in body.split("\n"):
-        # A chunk's first line is its citation header; the emoji in front of it is ours.
-        if _SOURCE_HEADER.match(_LEAD_EMOJI.sub("", line)):
-            continue
+        # A chunk opens with its citation header; the emoji in front of it is ours. Only the
+        # header goes: the advice can sit on the same line after the pipe, so this runs
+        # before the source field is cut, while the pipe still marks where the header ends.
+        bare = _LEAD_EMOJI.sub("", line)
+        if _SOURCE_HEADER.match(bare):
+            line = _SOURCE_HEADER.sub("", bare)
         had_file_name = bool(_FILE_NAME.search(line))
+        line = _SOURCE_TAIL.sub("", line)
+        line = _SOURCE_FIELD.sub("", line)
         line = _PATH.sub("", line)
         line = _FILE_NAME.sub("", line)
         line = _COLUMN_LABEL.sub("", line)
