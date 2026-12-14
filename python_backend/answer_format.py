@@ -277,6 +277,8 @@ def format_answer(text: str, language: str = "ar") -> str:
             rendered.append("")
     # A stray bold marker the model left unclosed would print as literal asterisks.
     balanced = [line if line.count("**") % 2 == 0 else line.replace("**", "") for line in rendered]
+    # A line that is nothing but an emoji is decoration left over from the model.
+    balanced = [line for line in balanced if _LEAD_EMOJI.sub("", line).strip() or not line.strip()]
     out = "\n".join(balanced).strip()
     return re.sub(r"\n{3,}", "\n\n", out)
 
