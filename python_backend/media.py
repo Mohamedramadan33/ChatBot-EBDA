@@ -93,6 +93,49 @@ QUESTION_READING_PROMPT = (
 )
 
 
+
+IMAGE_KIND_PROMPT = (
+    "صنّف الصورة. اكتب كلمة واحدة بس من دول:\n"
+    "QUESTIONS — ورقة أو شاشة فيها أسئلة زراعية مكتوبة.\n"
+    "PLANT — نبات أو ورقة أو ثمرة أو حشرة أو تربة أو حقل.\n"
+    "DOCUMENT — وثيقة أو ورقة رسمية أو بطاقة أو فاتورة أو شاشة فيها بيانات شخصية (اسم، رقم قومي، "
+    "تليفون، عنوان، حساب بنكي، رقم بطاقة).\n"
+    "OTHER — أي حاجة تانية."
+)
+
+
+async def classify_image(image_bytes: bytes, mime_type: str = "image/jpeg", client=None) -> str:
+    """QUESTIONS, PLANT, DOCUMENT or OTHER — what the farmer actually sent.
+
+    The page accepts uploads from anyone, and an image leaves the machine to the provider.
+    A document with personal details is refused before anything is sent for an answer.
+    """
+    if not image_bytes:
+        return "OTHER"
+    client = client or _build_client()
+    if client is None:
+        return "OTHER"
+
+    def _sync_call() -> str:
+        from google.genai import types
+
+        part = types.Part.from_bytes(data=image_bytes, mime_type=(mime_type or "image/jpeg").split(";")[0])
+        response = client.models.generate_content(
+            model=settings.generation_model,
+            contents=[part, IMAGE_KIND_PROMPT],
+        )
+        return (getattr(response, "text", "") or "").strip().upper()
+
+    try:
+        text = await asyncio.to_thread(_sync_call)
+    except Exception as exc:
+        logger.warning("Could not classify the image: %s", exc)
+        return "OTHER"
+    for kind in ("QUESTIONS", "PLANT", "DOCUMENT"):
+        if kind in text:
+            return kind
+    return "OTHER"
+
 async def read_questions(image_bytes: bytes, mime_type: str = "image/jpeg", client=None) -> list[str]:
     """The written questions in a photographed page, one per line; empty for a plant photo.
 
