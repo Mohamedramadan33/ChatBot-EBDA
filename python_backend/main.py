@@ -88,6 +88,10 @@ from .weather_advisory import spray_and_irrigation_advisory
 
 logger = logging.getLogger("agripulse")
 
+# The provider receives the farmer's question and the association's chunks, nothing else.
+# Set MINIMAL_PROVIDER_PAYLOAD=0 to also send the farm profile and the earlier turns.
+MINIMAL_PROVIDER_PAYLOAD = os.getenv("MINIMAL_PROVIDER_PAYLOAD", "1") not in {"0", "false", "False"}
+
 MAX_HISTORY_TURNS = 8
 
 # Meta treats a slow webhook response as a failed delivery and retries it. Retrieval plus
@@ -685,11 +689,16 @@ async def run_advisor_turn(
     # the answer says so instead of answering from a different subject.
     asked_axes = detect_axes(str(globals().get("search_text") or text or ""))
     axis_gap = bool(asked_axes) and not retrieved
-    history = store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
+    # What leaves the machine is the farmer's own question plus the association's chunks.
+    # The farm profile and the earlier turns stay here: they are the farmer's data and the
+    # answer does not need them, so they are not part of the request to the provider.
+    history: list[Any] = [] if MINIMAL_PROVIDER_PAYLOAD else store.get_genai_history(
+        session_id, max_turns=MAX_HISTORY_TURNS
+    )
     prompt = build_rag_augmented_prompt(
         user_query=query,
         retrieved_chunks=retrieved,
-        farm_context=session["farm_context"],
+        farm_context={} if MINIMAL_PROVIDER_PAYLOAD else session["farm_context"],
         channel=channel,
         language=language,
     )
@@ -771,7 +780,14 @@ async def run_advisor_turn(
             )
             raw_answer = guarded
 
-    finalized = finalize_answer(raw_answer, retrieved, channel=channel, language=language)
+        # The crop name alone does not say what the answer is about: a heading has to carry the
+    # subject the farmer asked about, so the crop words are taken out of the check.
+    heading_query = query
+    for crop_name in rag_pipeline.detect_crops(query) or []:
+        heading_query = heading_query.replace(crop_name, " ")
+    finalized = finalize_answer(
+        raw_answer, retrieved, channel=channel, language=language, question=heading_query
+    )
     answer_text = format_message_for_channel(finalized["answer"], channel=channel)
     if has_image:
         # One photo is not a diagnosis; every photo answer says so, in its own language.
