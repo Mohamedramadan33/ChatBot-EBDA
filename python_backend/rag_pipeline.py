@@ -13,6 +13,8 @@ instead of inventing an answer.
 from __future__ import annotations
 
 import hashlib
+import re
+import os
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +35,7 @@ except ImportError:  # pragma: no cover - depends on what is installed
 
 from .agronomy_axes import GENERAL_AXIS, axis_label
 from . import organic_guard
-from .axis_intent import AXIS_INTENT_TERMS, detect_axes
+from .axis_intent import _NORMALIZED_TERMS, AXIS_INTENT_TERMS, detect_axes
 from .evidence_gate import HARD_COVERAGE_FLOOR, TOPICLESS_COVERAGE_FLOOR
 from .evidence_gate import check as check_evidence_gate
 from .chunk_store import ChunkStore
@@ -41,7 +43,7 @@ from .axis_intent import detect_axes
 from .chunking import GENERAL_AXIS, Chunk, axis_label, chunks_for_directory, chunks_for_file
 from .config import settings
 from .lexical import LexicalIndex
-from .text_normalize import strip_definite_article, tokenize
+from .text_normalize import normalize_for_match, strip_definite_article, tokenize
 
 RRF_K = 60
 
@@ -112,6 +114,23 @@ class GeminiGenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             for embedding in response.embeddings or []:
                 embeddings.append(list(embedding.values))
         return embeddings
+
+
+_AXIS_PATTERNS: dict[str, "re.Pattern[str]"] = {}
+
+
+def _axis_pattern(term: str) -> "re.Pattern[str]":
+    """A whole-word matcher for one axis word.
+
+    Counting raw substrings labelled a page about the association's outreach work as
+    irrigation, because "ري" sits inside "طريق" and "تجاري": the page then answered a
+    watering question with something else entirely.
+    """
+    pattern = _AXIS_PATTERNS.get(term)
+    if pattern is None:
+        pattern = re.compile(rf"(?<![\w\u0600-\u06FF])(?:ال)?{re.escape(term)}(?![\w\u0600-\u06FF])")
+        _AXIS_PATTERNS[term] = pattern
+    return pattern
 
 
 class AgronomyRAGPipeline:
@@ -225,6 +244,27 @@ class AgronomyRAGPipeline:
             kept.append(crop)
         return kept
 
+    def _seed_crop_tokens(self, chunks: list[Any]) -> None:
+        """Crop names the corpus itself carries, so a guide's crop reads on a fresh store.
+
+        `refresh_index` derives the crop names from what is already stored, which is empty
+        on the first ingest of a new deployment. Without them a document's crop cannot be
+        read, every page of a guide is stored with no crop, and a question that names the
+        crop filters the whole guide out of the pool.
+        """
+        known = {crop for crop, _tokens in self._crop_tokens}
+        for chunk in chunks:
+            crop = str(chunk.metadata.get("crop") or "").strip()
+            if not crop or crop in known:
+                continue
+            known.add(crop)
+            self._crop_tokens.append(
+                (
+                    crop,
+                    [strip_definite_article(token) for token in tokenize(crop, drop_stopwords=False)],
+                )
+            )
+
     def _fill_document_crops(self, chunks: list[Any]) -> list[Any]:
         """Give a document's chunks the crop the document is about.
 
@@ -232,6 +272,7 @@ class AgronomyRAGPipeline:
         filter every one of them out. The crop is read from the document as a whole, which
         is what a single-crop guide is about.
         """
+        self._seed_crop_tokens(chunks)
         by_source: dict[str, list[Any]] = {}
         for chunk in chunks:
             if chunk.metadata.get("crop"):
@@ -263,7 +304,7 @@ class AgronomyRAGPipeline:
         best_axis = ""
         best_hits = 0
         for axis, terms in AXIS_INTENT_TERMS.items():
-            hits = sum(lowered.count(term) for term in terms)
+            hits = sum(len(_axis_pattern(term).findall(lowered)) for term in terms)
             if hits > best_hits:
                 best_axis, best_hits = axis, hits
         return best_axis if best_hits >= 2 else ""
@@ -571,10 +612,13 @@ class AgronomyRAGPipeline:
             else:
                 allowed_ids = None
 
+        # Without embeddings there is no second retriever to carry a short query, so the
+        # lexical floor drops: a two-word question still has to find its record.
+        lexical_floor = min_lexical_score if self.vector_enabled else max(1.0, min_lexical_score * 0.35)
         lexical_hits = [
             hit
             for hit in self.lexical.search(query, top_k=pool, allowed_ids=allowed_ids)
-            if hit.score >= min_lexical_score
+            if hit.score >= lexical_floor
         ]
         # A third, tightly scoped pass: this crop on the axis asked about. Long video
         # summaries mentioning the crop can crowd the global pool, and this guarantees the
@@ -590,7 +634,7 @@ class AgronomyRAGPipeline:
                 axis_scoped_hits = [
                     hit
                     for hit in self.lexical.search(query, top_k=pool, allowed_ids=axis_ids)
-                    if hit.score >= min_lexical_score * 0.5
+                    if hit.score >= lexical_floor * 0.5
                 ]
 
         vector_hits = self._vector_hits(query, pool, min_similarity, where=where)
@@ -709,6 +753,18 @@ class AgronomyRAGPipeline:
             if intended_axes and item.get("axis") in intended_axes:
                 item["score"] += AXIS_INTENT_BONUS
                 item["axis_intent"] = True
+            if intended_axes:
+                # A spreadsheet row holds every subject of the crop at once, so it matches a
+                # question's words without being written about the subject asked. Weighting
+                # the asked subject's own vocabulary by how concentrated it is in the text
+                # lets the page written on that subject lead, however long the row is.
+                normalized = normalize_for_match(text)
+                axis_terms = _NORMALIZED_TERMS.get(next(iter(intended_axes)), ())
+                axis_hits = sum(1 for term in axis_terms if term and term in normalized)
+                if axis_hits:
+                    density = axis_hits / (1.0 + len(normalized) / 600.0)
+                    item["score"] *= 1.0 + 1.0 * density
+                    item["axis_density"] = round(density, 3)
             item["score"] = round(item["score"], 6)
 
         results = [
@@ -725,14 +781,52 @@ class AgronomyRAGPipeline:
                 results = same_crop
 
         if intended_axes and not wants_video:
-            # The subject the question named is decisive. An irrigation question answered
-            # from the storage chunks is worse than saying the files do not cover watering,
-            # so a crop with nothing on this axis returns no evidence at all.
+            # The subject the question named decides the order, but never empties the answer:
+            # a guide labels its pages unevenly, so a fertilisation question on a crop whose
+            # pages carry no such label still answers from what the files do say.
             on_axis = [item for item in results if item.get("axis") in intended_axes]
-            results = on_axis
+            if on_axis:
+                results = on_axis
 
+        if os.environ.get("DEBUG_RETRIEVE") == "1":
+            print(
+                "retrieve_debug "
+                + json.dumps(
+                    {
+                        "query": query,
+                        "answerable": gate.answerable,
+                        "vector": self.vector_enabled,
+                        "lexical_hits": len(lexical_hits),
+                        "floor": lexical_floor,
+                        "fused": len(fused),
+                        "after_filters": len(results),
+                        "axes": sorted(intended_axes),
+                        "crops": sorted(intended_crops),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
         results.sort(key=lambda item: item["score"], reverse=True)
         results = results[:top_k]
+        if os.environ.get("DEBUG_RETRIEVE") == "1":
+            print(
+                "retrieve_top "
+                + json.dumps(
+                    [
+                        {
+                            "source": item.get("source"),
+                            "section": item.get("section"),
+                            "axis": item.get("axis"),
+                            "score": round(item.get("score", 0.0), 4),
+                            "density": item.get("axis_density"),
+                        }
+                        for item in results[:4]
+                    ],
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
         if wants_video:
             # The farmer asked to watch: the catalogue rows lead, and the text answer follows.
             videos = self._video_hits(query)
