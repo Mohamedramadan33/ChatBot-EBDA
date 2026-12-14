@@ -437,9 +437,39 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
         history.append({"role": "assistant", "content": "ابعت سؤال بالصوت أو صورة، وأنا أرد."})
         return history, None, None
 
+    # A photographed sheet holds several questions. Each one is retrieved on its own, so the
+    # varieties question is answered from the varieties page and not from the planting dates.
+    written: list[str] = []
+    if image_b64 and not heard:
+        try:
+            from python_backend.media import read_questions
+
+            written = await read_questions(
+                Path(image_path).read_bytes(), mime_type=image_mime
+            )
+        except Exception as exc:
+            print(f"Question reading failed: {type(exc).__name__}: {exc}", flush=True)
+    if len(written) > 1:
+        parts = []
+        for index, item in enumerate(written, start=1):
+            sub = await run_advisor_turn(
+                session_id=f"{session_id}-q{index}",
+                user_message=item,
+                channel="web",
+                external_user_id=session_id,
+            )
+            body = (sub.get("answer") or "").strip()
+            for label in DEMO_LABEL.values():
+                body = body.replace(label, "").strip()
+            if body:
+                parts.append(f"**{item}**\n{body}")
+        answer = youtube_cards("\n\n".join(parts)) if parts else ""
+        history.append({"role": "assistant", "content": answer})
+        return history, None, None
+
     turn = await run_advisor_turn(
         session_id=session_id,
-        user_message=question,
+        user_message=question or (written[0] if written else ""),
         channel="web",
         external_user_id=session_id,
         image_base64=image_b64 or None,
