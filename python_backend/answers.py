@@ -133,14 +133,7 @@ def build_sources_block(hits: list[dict[str, Any]], language: str = "ar") -> str
     return f"\n\n{header}\n{numbered}"
 
 
-_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
-_MONTHS = (
-    "يناير", "فبراير", "مارس", "أبريل", "ابريل", "مايو", "يونيو", "يوليو", "أغسطس", "اغسطس",
-    "سبتمبر", "أكتوبر", "اكتوبر", "نوفمبر", "ديسمبر",
-    "january", "february", "march", "april", "may", "june", "july", "august", "september",
-    "october", "november", "december",
-)
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+import re
 
 _YT_RE = re.compile(
     r"https?://(?:www\.)?(?:youtube\.com/(?:watch\?[^\s]*?v=|shorts/|embed/|live/|v/)|youtu\.be/)"
@@ -171,25 +164,42 @@ def _youtube_title(video_id: str) -> str:
 
 
 def youtube_cards(text: str) -> str:
-    """Turn every YouTube link into a preview card: thumbnail, title, then the link."""
+    """Turn every YouTube link into a preview card: thumbnail, title, then the link.
+
+    A link that already has a card is left alone, so the check can run twice.
+    """
     if not text or "youtu" not in text:
+        return text
+    # The core cards the answer and the app calls this again on the way out: a card that is
+    # already there is left exactly as it is, so the title is not printed twice.
+    if "🎬" in text:
         return text
     seen: set[str] = set()
 
     def replace(match: "re.Match[str]") -> str:
         video_id = match.group(1)
-        if video_id in seen or f"img.youtube.com/vi/{video_id}" in text:
-            return match.group(0) if video_id in seen else ""
+        # Already carded once (this runs in the core and again in the app): keep the link,
+        # do not add a second title line under it.
+        if video_id in seen or f"youtube.com/watch?v={video_id}" in text.split(match.group(0))[0]:
+            return match.group(0)
         seen.add(video_id)
         url = f"https://www.youtube.com/watch?v={video_id}"
         title = _youtube_title(video_id)
-        heading = f"**{title}**" if title else "**فيديو يوتيوب**"
-        return (
-            f"\n\n[![{title or 'YouTube'}](https://img.youtube.com/vi/{video_id}/hqdefault.jpg)]"
-            f"({url})\n\n{heading}\n{url}\n"
-        )
+        # One plain line: the app renders the preview itself, and a markdown image with an
+        # empty link shows up raw on the page when that rendering is skipped.
+        return f"\n\n🎬 {title or 'فيديو من قناة الجمعية'}\n{url}\n"
 
     return _YT_RE.sub(replace, text).strip()
+
+
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_MONTHS = (
+    "يناير", "فبراير", "مارس", "أبريل", "ابريل", "مايو", "يونيو", "يوليو", "أغسطس", "اغسطس",
+    "سبتمبر", "أكتوبر", "اكتوبر", "نوفمبر", "ديسمبر",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december",
+)
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 
 def _numbers_in(text: str) -> list[str]:
@@ -212,6 +222,8 @@ def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: s
     dropped = 0
     for line in (answer or "").splitlines():
         numbers = [number for number in _numbers_in(line) if number not in corpus_numbers]
+        # A month the files never mention is the same hazard as a number: it reads as a
+        # planting date the association gave, and it is not one.
         months = [month for month in _MONTHS if month in line.lower() and month not in corpus_plain]
         if numbers or months:
             dropped += 1
@@ -219,13 +231,9 @@ def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: s
         kept.append(line)
     if not dropped:
         return answer
-    body = "\n".join(kept).strip()
-    note = {
-        "ar": "الأرقام اللي مش متأكدين منها اتشالت، والنقطة دي محتاجة مهندس من الجمعية.",
-        "en": "Figures we cannot back up were removed; this point needs an association engineer.",
-        "de": "Zahlen, die wir nicht belegen können, wurden entfernt; dieser Punkt braucht einen Berater des Verbands.",
-    }.get(language, "Figures we cannot back up were removed.")
-    return f"{body}\n\n{note}" if body else note
+    # The farmer reads advice, not a note about our own bookkeeping: a dropped line simply
+    # does not appear.
+    return "\n".join(kept).strip()
 
 
 # The subject the question named has nothing behind it. The reply is a handoff, not a
