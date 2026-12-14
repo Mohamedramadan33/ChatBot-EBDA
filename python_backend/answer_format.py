@@ -144,11 +144,13 @@ def isolate_runs(line: str) -> str:
 # association, not advice for a farmer, so it is removed from every answer before it is
 # laid out. The advice itself is untouched.
 _SOURCE_HEADER = re.compile(
-    r"^\s*(?:مستند|شيت|سجل جدول|سجل معرفي|دليل الجمعية|ملف نصي|سؤال شائع|document|sheet|record)\b[^|\n]*\|?",
+    r"^\s*(?:مستند|شيت|سجل جدول|سجل معرفي|دليل الجمعية|ملف نصي|سؤال شائع|فيديو|video|document|sheet|record)\b[^|\n]*\|?",
     re.IGNORECASE,
 )
 _SOURCE_TAIL = re.compile(r"\s*\|\s*(?:المصدر|source)\s*:\s*\S*", re.IGNORECASE)
 _SOURCE_FIELD = re.compile(r"\b(?:المصدر|source)\s*:\s*\S*", re.IGNORECASE)
+# The rest of a chunk's bookkeeping header: "المحصول: البصل | المحور: عام | الموضوع: …".
+_CHUNK_FIELD = re.compile(r"\b(?:المحصول|المحور|الموضوع|النوع|crop|axis|topic)\s*:\s*[^|\n]*\|?")
 _FILE_NAME = re.compile(r"[\w\u0600-\u06FF()\-]+\s?\.\s?(?:pdf|xlsx|xls|csv|docx|doc|txt|md|json)\b", re.IGNORECASE)
 _COLUMN_LABEL = re.compile(r"\bعمود\s*[_\-]?\s*\d+\s*:?")
 _PAGE_REF = re.compile(r"\bصفحة\s*\d+(?:\.\d+)?\s*(?:من\s*\d+)?")
@@ -174,6 +176,7 @@ def strip_source_traces(text: str) -> str:
         had_file_name = bool(_FILE_NAME.search(line))
         line = _SOURCE_TAIL.sub("", line)
         line = _SOURCE_FIELD.sub("", line)
+        line = _CHUNK_FIELD.sub("", line)
         line = _PATH.sub("", line)
         line = _FILE_NAME.sub("", line)
         line = _COLUMN_LABEL.sub("", line)
@@ -183,6 +186,9 @@ def strip_source_traces(text: str) -> str:
         line = re.sub(r"^[:،,؛\-]+\s*", "", line).strip()
         # A line that was nothing but a file title leaves a fragment behind; drop it.
         if had_file_name and len(_LEAD_EMOJI.sub("", line).split()) <= 4:
+            continue
+        # A line that is only an emoji is the model's own decoration, not a point.
+        if not _LEAD_EMOJI.sub("", line).strip() and line.strip():
             continue
         lines.append(line)
     cleaned = "\n".join(lines)
