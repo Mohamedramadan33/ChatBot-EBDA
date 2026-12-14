@@ -271,6 +271,43 @@ def hedges_coverage(text: str) -> bool:
     return any(hedge in low for hedge in _HEDGES)
 
 
+
+# What the model says about its own evidence is not advice: "(حسب المقطع)" and its cousins
+# are our bookkeeping showing through. A range that opens and closes on the same month is a
+# misread date ("من منتصف أغسطس إلى منتصف أغسطس"), and a wrong planting date costs a season.
+_META_NOTE = re.compile(
+    r"\s*\((?:[^()]*?(?:حسب المقطع|من المقطع|حسب الملف|من الملف|حسب السجلات|من السجلات|حسب المصدر|من المصدر)[^()]*?)\)",
+    re.IGNORECASE,
+)
+_MONTH_NAMES = (
+    "يناير", "فبراير", "مارس", "أبريل", "ابريل", "مايو", "يونيو", "يوليو", "أغسطس", "اغسطس",
+    "سبتمبر", "أكتوبر", "اكتوبر", "نوفمبر", "ديسمبر",
+)
+_SAME_MONTH_RANGE = re.compile(
+    r"من\s+(?:منتصف\s+|أول\s+|بداية\s+|نهاية\s+|آخر\s+)?(?:شهر\s+)?(" + "|".join(_MONTH_NAMES) + r")"
+    r"\s+إلى\s+(?:منتصف\s+|أول\s+|بداية\s+|نهاية\s+|آخر\s+)?(?:شهر\s+)?(" + "|".join(_MONTH_NAMES) + r")"
+)
+
+
+def clean_model_text(text: str) -> str:
+    """The answer without our own bookkeeping and without a date range that contradicts itself."""
+    body = _META_NOTE.sub("", text or "")
+    # Drop the broken clause, not the line: the line usually carries a second, correct date.
+    out: list[str] = []
+    for line in body.splitlines():
+        match = _SAME_MONTH_RANGE.search(line)
+        if match and match.group(1) == match.group(2):
+            start, end = match.span()
+            tail = line[end:]
+            stop = len(tail)
+            for sep in ("،", ".", "؛"):
+                at = tail.find(sep)
+                if at != -1:
+                    stop = min(stop, at + 1)
+            line = (line[:start] + tail[stop:]).strip(" ،؛.")
+        out.append(line)
+    return "\n".join(out).strip()
+
 def finalize_answer(
     raw_answer: str,
     hits: list[dict[str, Any]],
@@ -288,6 +325,7 @@ def finalize_answer(
     has_evidence = bool(hits)
     # The check runs whether or not the files answered: an answer written from general
     # knowledge has no source for any figure either.
+    answer = clean_model_text(answer)
     answer = strip_unsourced_numbers(answer, hits, language=lang)
     # One idea per line, an emoji that fits, short lines: the shape of an answer on a phone.
     answer = format_answer(answer, language=lang)
