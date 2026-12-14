@@ -15,7 +15,7 @@ import logging
 
 import httpx
 
-from .config import GENERATION_FALLBACK_MODELS, settings
+from .config import settings
 
 logger = logging.getLogger("agripulse")
 
@@ -86,6 +86,49 @@ def _build_client():
         return None
 
 
+
+QUESTION_READING_PROMPT = (
+    "اقرأ الصورة. لو فيها أسئلة مكتوبة، اكتب كل سؤال في سطر لوحده بالنص اللي فيها بدون ترقيم "
+    "وبدون أي كلام تاني. لو مفيش أسئلة مكتوبة (صورة نبات أو حشرة)، اكتب كلمة واحدة: NONE."
+)
+
+
+async def read_questions(image_bytes: bytes, mime_type: str = "image/jpeg", client=None) -> list[str]:
+    """The written questions in a photographed page, one per line; empty for a plant photo.
+
+    A sheet of three questions needs three retrievals: one pass over the whole page answers
+    the first question well and the rest from whatever happened to be in the same chunk.
+    """
+    if not image_bytes:
+        return []
+    client = client or _build_client()
+    if client is None:
+        return []
+
+    def _sync_call() -> str:
+        from google.genai import types
+
+        part = types.Part.from_bytes(data=image_bytes, mime_type=(mime_type or "image/jpeg").split(";")[0])
+        response = client.models.generate_content(
+            model=settings.generation_model,
+            contents=[part, QUESTION_READING_PROMPT],
+        )
+        return (getattr(response, "text", "") or "").strip()
+
+    try:
+        text = await asyncio.to_thread(_sync_call)
+    except Exception as exc:
+        logger.warning("Could not read the questions from the image: %s", exc)
+        return []
+    if not text or text.strip().upper().startswith("NONE"):
+        return []
+    questions = []
+    for line in text.splitlines():
+        line = line.strip(" -•\t\u200f\u200e")
+        if len(line) >= 8 and ("?" in line or "؟" in line or ":" in line or len(line) > 12):
+            questions.append(line)
+    return questions[:6]
+
 async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", client=None) -> str:
     """Transcribe a voice note to text. Empty string when there is no key or no audio."""
     if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
@@ -95,24 +138,19 @@ async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", cli
         logger.info("No GEMINI_API_KEY: a voice note cannot be transcribed.")
         return ""
 
-    def _sync_call(model: str) -> str:
+    def _sync_call() -> str:
         from google.genai import types
 
         clean_mime = (mime_type or "audio/ogg").split(";")[0].strip() or "audio/ogg"
         part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
         response = client.models.generate_content(
-            model=model,
+            model=settings.generation_model,
             contents=[types.Content(role="user", parts=[part, types.Part.from_text(text=TRANSCRIBE_PROMPT)])],
         )
         return (response.text or "").strip()
 
-    # A busy or retired model (503 / 404) must not lose the farmer's voice note.
-    for model in dict.fromkeys((settings.generation_model, *GENERATION_FALLBACK_MODELS)):
-        try:
-            transcript = await asyncio.to_thread(_sync_call, model)
-        except Exception as exc:
-            logger.warning("Audio transcription failed on %s: %s", model, exc)
-            continue
-        if transcript:
-            return transcript
-    return ""
+    try:
+        return await asyncio.to_thread(_sync_call)
+    except Exception as exc:
+        logger.warning("Audio transcription failed: %s", exc)
+        return ""
