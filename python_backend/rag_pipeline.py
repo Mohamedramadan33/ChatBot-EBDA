@@ -261,7 +261,10 @@ class AgronomyRAGPipeline:
         Token-sequence matching rather than substring matching, so "كرات" (leek) does not
         fire inside another word and "الفول السوداني" does not also match "الفول".
         """
-        return self._match_crops(query, self._crop_tokens)
+        # The alias table is part of the vocabulary: «بندورة» and «قوطه» are tomatoes and
+        # «بطاطا حلوه» is a sweet potato, and a question written that way has to scope the
+        # retrieval to that crop like any other spelling. (15 Dec)
+        return self._match_crops(query, self._all_crop_tokens)
 
     def _build_crop_vocabulary(self) -> None:
         """The vocabulary the crop gate matches against, built once and reused."""
@@ -367,7 +370,8 @@ class AgronomyRAGPipeline:
             if span < longest and any(crop in longer for longer_span, longer in found if longer_span > span):
                 continue
             kept.append(crop)
-        return kept
+        # One crop, one entry: the alias table can name the same crop several times.
+        return list(dict.fromkeys(kept))
 
     def _seed_crop_tokens(self, chunks: list[Any]) -> None:
         """Crop names the corpus itself carries, so a guide's crop reads on a fresh store.

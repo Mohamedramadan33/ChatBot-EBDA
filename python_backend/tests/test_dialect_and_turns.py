@@ -30,9 +30,11 @@ def test_thanks_gets_its_own_route():
         assert route_message(phrase).kind == "thanks", phrase
 
 
-def test_joining_questions_stay_questions_but_are_recognised():
+def test_joining_questions_are_recognised_and_open_the_flow():
+    # 15 Dec: the route used to stay "rag" (answered, then a hint). The user ordered a
+    # joining request to open the registration flow, so the route is what changed.
     question = "إزاي أنضم للجمعية؟"
-    assert route_message(question).kind == "rag"
+    assert route_message(question).kind == "registration"
     assert asks_about_joining(question)
     assert asks_about_joining("عايز أبقى عضو في الجمعية")
     assert not asks_about_joining("الطماطم بتتسقى إزاي")
