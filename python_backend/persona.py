@@ -489,6 +489,10 @@ def build_general_answer_prompt(
     are stated as rules, not as hopes: no figures, no doses, no product names, no dates.
     A question that needs one of those is handed to the engineer instead, and the caller
     enforces that by dropping any answer that carries a number the files do not hold.
+
+    The prompt holds the question and the language, and nothing about the door the question
+    came through. The same question asked on the page and through the API has to reach the
+    model as the same prompt, or the two doors answer differently (15 Dec).
     """
     rules = (
         "السؤال ده في مجال الزراعة، بس ملفات الجمعية مفيهاش إجابة عنه. "
@@ -528,7 +532,6 @@ def build_general_answer_prompt(
             "Schreibe die ganze Antwort auf Deutsch."
         )
     return (
-        f"[القناة]: {channel.upper()}\n"
         f"[لغة الإجابة المطلوبة]: {LANGUAGE_NAME.get(language, 'العربية')}\n\n"
         f"[سؤال الفلاح]:\n{user_query}\n\n"
         f"[قواعد الإجابة]:\n{rules}"
