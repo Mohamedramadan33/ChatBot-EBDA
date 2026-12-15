@@ -119,3 +119,26 @@ def test_the_whatsapp_button_carries_the_question(monkeypatch):
     assert link.startswith('<a class="ebda-wa" href="https://wa.me/201000000000?text=')
     # The question travels encoded, so the link opens with it already written.
     assert "%D8%A7" in link
+
+
+def test_the_handoff_link_is_not_mistaken_for_an_unsourced_number(monkeypatch):
+    """The button's digits are a URL: the number check used to delete the whole line."""
+    from python_backend.answers import strip_unsourced_numbers, whatsapp_question_link
+
+    monkeypatch.setenv("HANDOFF_WHATSAPP_NUMBER", "201280960113")
+    link = whatsapp_question_link("البصل بيتخزن إزاي؟", "ar")
+    assert link.startswith('<a class="ebda-wa"')
+
+    kept = strip_unsourced_numbers("سطر عادي.\n" + link, [], language="ar")
+    assert "wa.me/201280960113" in kept
+    # A figure the files never carry still goes: the guard protects the link only.
+    assert strip_unsourced_numbers("المحصول ٤٢ طن للفدان.", [], language="ar") == ""
+
+
+def test_the_no_answer_reply_leaves_the_button_to_the_end_of_the_turn(monkeypatch):
+    """The link is appended after formatting; inside the reply the formatter broke the tag."""
+    from python_backend.answers import no_answer_reply
+
+    monkeypatch.setenv("HANDOFF_WHATSAPP_NUMBER", "201280960113")
+    text = no_answer_reply("ar", crop="", question="سؤال")
+    assert "<a " not in text

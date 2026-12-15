@@ -48,3 +48,25 @@ def test_a_rating_is_announced_only_after_a_durable_write(monkeypatch):
 
     monkeypatch.setattr(web.durable, "save", lambda kind, rec: True)
     assert web.flag_answer("سؤال", "رد", "ar") == web.TEXT["ar"]["bad_done"]
+
+
+def test_a_no_answer_turn_ends_with_the_whatsapp_button(monkeypatch):
+    """Nothing in the files, so the last thing on the page is the way to a person."""
+    import python_backend.main as engine
+
+    monkeypatch.setenv("HANDOFF_WHATSAPP_NUMBER", "201280960113")
+    monkeypatch.setenv("ENGINEER_PHONE", "01280960113")
+    monkeypatch.setattr(engine.rag_pipeline, "retrieve", lambda *a, **k: [])
+
+    result = asyncio.run(
+        engine.run_advisor_turn(
+            session_id="session-no-answer",
+            user_message="إزاي أظبط مكواة البخار؟",
+            channel="gradio",
+            external_user_id="web-visitor",
+        )
+    )
+    answer = result["answer"]
+    assert "wa.me/201280960113" in answer
+    assert answer.rstrip().endswith("</a>")
+    assert answer.count("كلم المهندس المختص") == 1

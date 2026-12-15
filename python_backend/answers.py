@@ -209,6 +209,15 @@ def _numbers_in(text: str) -> list[str]:
     return _NUMBER_RE.findall(plain)
 
 
+def _is_our_contact_line(line: str) -> bool:
+    """The handoff link is ours, not a figure to verify against the files.
+
+    Its digits are a URL, so the number check would read them as an unsourced rate and
+    delete the line that tells the farmer who to call.
+    """
+    return "ebda-wa" in line or "wa.me/" in line
+
+
 def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: str = "ar") -> str:
     """Drop any line whose numbers are not in the retrieved text.
 
@@ -223,6 +232,9 @@ def strip_unsourced_numbers(answer: str, hits: list[dict[str, Any]], language: s
     kept: list[str] = []
     dropped = 0
     for line in (answer or "").splitlines():
+        if _is_our_contact_line(line):
+            kept.append(line)
+            continue
         numbers = [number for number in _numbers_in(line) if number not in corpus_numbers]
         # A month the files never mention is the same hazard as a number: it reads as a
         # planting date the association gave, and it is not one.
@@ -399,9 +411,9 @@ def no_answer_reply(
     lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
     topic = (crop or "").strip() or NO_ANSWER_TOPIC[lang]
     line = NO_ANSWER_ONE_LINE[lang].format(topic=topic)
-    answer = with_engineer_closing(line, language=lang, grounded=False)
-    link = whatsapp_question_link(question, lang)
-    return f"{answer}\n\n{link}" if link else answer
+    # The WhatsApp button is appended at the end of the turn, after the answer is formatted:
+    # line formatting would wrap the tag and put an emoji in front of it.
+    return with_engineer_closing(line, language=lang, grounded=False)
 
 
 def whatsapp_question_link(question: str, language: str = "ar") -> str:

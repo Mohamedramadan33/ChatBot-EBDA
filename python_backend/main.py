@@ -33,6 +33,7 @@ from .answers import (
     engineer_phone,
     finalize_answer,
     should_close,
+    whatsapp_question_link,
     with_engineer_closing,
 )
 from .answers import SOURCES_IN_ANSWER
@@ -1047,6 +1048,7 @@ async def run_advisor_turn(
         language=language,
     )
 
+    no_answer = False
     image_parts: list[Any] = []
     if has_image:
         clean_b64 = re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip()
@@ -1069,6 +1071,7 @@ async def run_advisor_turn(
     elif not retrieved and not has_image:
         # Nothing in the files answers this. Say so in one sentence and show what the files
         # do hold, instead of circling the question with advice from a neighbouring page.
+        no_answer = True
         named = rag_pipeline.detect_crops(search_text or text) or []
         named_crop = (named[0] if named else "") or crop_hint
         raw_answer = no_answer_reply(
@@ -1175,6 +1178,12 @@ async def run_advisor_turn(
         grounded=finalized["has_evidence"],
         escalated=escalated,
     )
+    if no_answer:
+        # A reply with nothing behind it ends with a way to reach a person. The link goes on
+        # last, untouched by the formatting that shapes the answer above it.
+        link = whatsapp_question_link(text, language)
+        if link and "wa.me/" not in answer_text:
+            answer_text = f"{answer_text}\n\n{link}"
     handoff_record: dict[str, Any] | None = None
     if escalated:
         crop, governorate = _escalation_details(session, text or query)
