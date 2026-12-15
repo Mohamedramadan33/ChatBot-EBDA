@@ -1018,9 +1018,14 @@ demo.queue(default_concurrency_limit=CHAT_CONCURRENCY)
 # there. A mount that fails must not take the page down with it, so the failure is printed
 # and the page still boots. (15 Dec)
 try:
+    from starlette.routing import Mount
+
     from python_backend.main import app as widget_api
 
-    demo.app.mount("/widget", widget_api)
+    # Gradio's own router matches before anything appended to the app, so a plain mount()
+    # lands behind the page's catch-all and never sees a request: it has to go in front.
+    # A Mount only matches its own prefix, so Gradio's routes are untouched. (15 Dec)
+    demo.app.router.routes.insert(0, Mount("/widget", app=widget_api))
     print("widget API mounted at /widget", flush=True)
 except Exception as exc:  # noqa: BLE001 - the page must boot even if the mount cannot
     print(f"widget API not mounted: {type(exc).__name__}: {exc}", flush=True)

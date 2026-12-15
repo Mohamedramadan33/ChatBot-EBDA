@@ -55,6 +55,15 @@ def test_the_widget_door_answers_a_question(monkeypatch, page_and_widget_door):
     assert response.json()["session_id"] == "widget-door"
 
 
+def test_the_pages_own_routes_are_untouched(monkeypatch, page_and_widget_door):
+    """The mount goes in front of Gradio's router, so this is the guard that it did not
+    take anything away from the page: its config still answers."""
+    engine, _, client = page_and_widget_door
+    _stub(monkeypatch, engine)
+
+    assert client.get("/config").status_code == 200
+
+
 def test_the_embed_page_points_the_snippet_at_the_prefix(monkeypatch, page_and_widget_door):
     engine, _, client = page_and_widget_door
     _stub(monkeypatch, engine)
