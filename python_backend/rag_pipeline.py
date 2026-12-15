@@ -57,6 +57,7 @@ from .axis_intent import detect_axes
 from .chunking import GENERAL_AXIS, Chunk, axis_label, chunks_for_directory, chunks_for_file
 from .config import settings
 from .lexical import LexicalIndex
+from .plant_catalog import CROPS_OUTSIDE_THE_FILES, EMBEDDED_CROP_INDEX
 from .text_normalize import normalize_for_match, strip_definite_article, tokenize
 
 RRF_K = 60
@@ -169,6 +170,8 @@ class AgronomyRAGPipeline:
         self.chunks: list[dict[str, Any]] = []
         self.lexical = LexicalIndex([])
         self._crop_tokens: list[tuple[str, list[str]]] = []
+        self._all_crop_tokens: list[tuple[str, list[str]]] = []
+        self._crop_spellings: dict[str, list[list[str]]] = {}
         self.vector_error: str | None = None
         self.chroma_client: Any | None = None
         self.collection: Any | None = None
@@ -233,6 +236,37 @@ class AgronomyRAGPipeline:
             (crop, [strip_definite_article(token) for token in tokenize(crop, drop_stopwords=False)])
             for crop in self.store.crops()
         ]
+        # The vocabulary the gate checks against: the association's catalogue and the crops
+        # the files hold nothing on. The label is the catalogue's canonical key, because that
+        # is the string the corpus carries; the display name only decorates it.
+        wider: list[tuple[str, list[str]]] = []
+        for row in EMBEDDED_CROP_INDEX:
+            for alias in [row[1], *row[3]]:
+                wider.append(
+                    (
+                        row[1],
+                        [
+                            strip_definite_article(token)
+                            for token in tokenize(alias, drop_stopwords=False)
+                        ],
+                    )
+                )
+        for display, aliases in CROPS_OUTSIDE_THE_FILES:
+            for alias in [display, *aliases]:
+                wider.append(
+                    (
+                        display,
+                        [
+                            strip_definite_article(token)
+                            for token in tokenize(alias, drop_stopwords=False)
+                        ],
+                    )
+                )
+        self._all_crop_tokens = [(crop, tokens) for crop, tokens in wider if tokens]
+        spellings: dict[str, list[list[str]]] = {}
+        for crop, tokens in self._all_crop_tokens:
+            spellings.setdefault(crop, []).append(tokens)
+        self._crop_spellings = spellings
 
     def detect_crops(self, query: str) -> list[str]:
         """Crop names the question mentions, longest match first.
@@ -240,13 +274,39 @@ class AgronomyRAGPipeline:
         Token-sequence matching rather than substring matching, so "كرات" (leek) does not
         fire inside another word and "الفول السوداني" does not also match "الفول".
         """
+        return self._match_crops(query, self._crop_tokens)
+
+    def uncovered_crop(self, query: str, hits: list[dict[str, Any]]) -> str:
+        """The crop a question names that none of the retrieved pages mention, or "".
+
+        The files' own words are the test, not a crop list: a page about onion is not about
+        vanilla, and its advice would be wrong for a vanilla field. Saying there is no
+        information is the honest answer, and this is the one place that decides it.
+        """
+        named = self._match_crops(query, self._all_crop_tokens)
+        if not named:
+            return ""
+        pages = " ".join(str(hit.get("text") or "") for hit in hits)
+        words = {
+            strip_definite_article(token) for token in tokenize(pages, drop_stopwords=False)
+        }
+        if not words:
+            return named[0]
+        for crop in named:
+            spellings = self._crop_spellings.get(crop) or []
+            if not any(all(token in words for token in tokens) for tokens in spellings):
+                return crop
+        return ""
+
+    def _match_crops(self, query: str, table: list[tuple[str, list[str]]]) -> list[str]:
+        """Crop names in the question, matched on whole tokens against one table."""
         query_tokens = [
             strip_definite_article(token) for token in tokenize(query, drop_stopwords=False)
         ]
         if not query_tokens:
             return []
         found: list[tuple[int, str]] = []
-        for crop, crop_tokens in self._crop_tokens:
+        for crop, crop_tokens in table:
             if not crop_tokens:
                 continue
             span = len(crop_tokens)

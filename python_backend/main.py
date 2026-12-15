@@ -1030,6 +1030,9 @@ async def run_advisor_turn(
     # the answer says so instead of answering from a different subject.
     asked_axes = detect_axes(search_text or text or "")
     axis_gap = bool(asked_axes) and not retrieved
+    # A crop the question names that none of the retrieved pages mention: the nearest page is
+    # a different crop, and its advice would be wrong for this farmer's field.
+    missing_crop = rag_pipeline.uncovered_crop(text, retrieved)
     # What leaves the machine is the farmer's own question plus the association's chunks.
     # The farm profile and the earlier turns stay here: they are the farmer's data and the
     # answer does not need them, so they are not part of the request to the provider.
@@ -1068,15 +1071,18 @@ async def run_advisor_turn(
             language=language,
             grounded=False,
         )
-    elif not retrieved and not has_image:
+    elif missing_crop or (not retrieved and not has_image):
         # Nothing in the files answers this. Say so in one sentence and show what the files
         # do hold, instead of circling the question with advice from a neighbouring page.
         no_answer = True
         named = rag_pipeline.detect_crops(search_text or text) or []
-        named_crop = (named[0] if named else "") or crop_hint
+        named_crop = missing_crop or (named[0] if named else "") or crop_hint
+        # The crop the farmer named is the subject of the sentence, even when it is a crop
+        # the catalogue does not hold: localize_crop only knows the covered ones.
+        subject = localize_crop(named_crop, language) or named_crop
         raw_answer = no_answer_reply(
             language=language,
-            crop=localize_crop(named_crop, language),
+            crop=subject,
             question=text,
         )
     elif axis_gap:
