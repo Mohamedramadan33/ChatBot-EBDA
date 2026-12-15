@@ -155,6 +155,15 @@ def _axis_pattern(term: str) -> "re.Pattern[str]":
     return pattern
 
 
+# Crop metadata carries section headings from the spreadsheets: "معاملات ما بعد الحصاد" is a
+# section, not a plant. Reading one as a crop made the gate think a page was about a
+# different crop and threw away answers that were right.
+_NOT_A_CROP = (
+    "معاملات", "التجفيف", "التخزين", "الانتاج", "الزراعة", "الري", "التربة", "الحصاد",
+    "التسميد", "الاسمدة", "الآفات", "الامراض", "المصادر", "الخانة", "فيديو", "شيت", "عام",
+)
+
+
 class AgronomyRAGPipeline:
     """Owns the chunk store, the lexical index and the optional vector index."""
 
@@ -257,7 +266,10 @@ class AgronomyRAGPipeline:
         wider: list[tuple[str, list[str]]] = [
             (crop, tokens)
             for crop, tokens in self._crop_tokens
-            if tokens and len(crop) <= 25 and not any(mark in crop for mark in (":", "،"))
+            if tokens
+            and len(crop) <= 25
+            and not any(mark in crop for mark in (":", "،"))
+            and not any(section in crop for section in _NOT_A_CROP)
         ]
         for row in EMBEDDED_CROP_INDEX:
             for alias in [row[1], *row[3]]:
@@ -307,9 +319,23 @@ class AgronomyRAGPipeline:
             return named[0]
         for crop in named:
             spellings = self._crop_spellings.get(crop) or []
-            if not any(all(token in words for token in tokens) for tokens in spellings):
-                return crop
-        return ""
+            if any(all(token in words for token in tokens) for tokens in spellings):
+                return ""
+        # The question's crop is absent. That is a gap only when the pages are about another
+        # crop: a page naming no crop at all (a post-harvest FAQ, a soil note) may still
+        # answer the question, and dropping it would lose a right answer.
+        asked = {normalize_for_match(crop) for crop in named}
+        others = [
+            crop
+            for crop in self._match_crops(pages, self._all_crop_tokens)
+            if crop not in named
+            # "الفول" on the page and "الفول البلدي" in the question are the same plant.
+            and not any(
+                normalize_for_match(crop) in name or name in normalize_for_match(crop)
+                for name in asked
+            )
+        ]
+        return named[0] if others else ""
 
     def _match_crops(self, query: str, table: list[tuple[str, list[str]]]) -> list[str]:
         """Crop names in the question, matched on whole tokens against one table."""
