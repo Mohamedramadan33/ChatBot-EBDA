@@ -23,6 +23,7 @@ from .axis_intent import detect_axes
 from .answers import (
     axis_gap_answer,
     no_answer_reply,
+    price_reply,
     for_speech,
     engineer_closing,
     engineer_phone,
@@ -505,6 +506,40 @@ def _crop_subjects(crop: str, limit: int = 6) -> list[str]:
     return [_CLARIFY_LABEL[axis] for axis in ordered[:limit]]
 
 
+# Price words. A question about the cost of production is a different question and keeps
+# its normal path, because that is what the files actually hold.
+_PRICE_WORDS = re.compile(
+    r"(أسعار|اسعار|سعر|بكام|بكامة|بكم|\bprices?\b|\bprice\b|\bpreis\b|\bpreise\b|\bkosten\b|\bcosts?\b|how much)",
+    re.IGNORECASE,
+)
+_COST_QUESTION = re.compile(
+    r"(تكلفة\s*الإنتاج|تكاليف\s*الإنتاج|تكلفة\s*الانتاج|تكاليف\s*الانتاج|production\s+costs?|produktionskosten)",
+    re.IGNORECASE,
+)
+
+
+def _is_price_question(text: str) -> bool:
+    """A question about a market price, as opposed to one about the cost of producing."""
+    body = (text or "").strip()
+    if not body or not _PRICE_WORDS.search(body):
+        return False
+    return not _COST_QUESTION.search(body)
+
+
+def _has_cost_data(crop: str = "") -> bool:
+    """Whether the files carry production-cost figures for this crop."""
+    try:
+        for chunk in rag_pipeline.chunks:
+            body = str(chunk.get("text") or "")
+            if "تكلفة" not in body and "تكاليف" not in body:
+                continue
+            if not crop or str(chunk.get("crop") or "").strip() == crop:
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _available_crops() -> list[str]:
     """The crops the association's files actually cover, for the no-answer reply.
 
@@ -753,7 +788,17 @@ async def run_advisor_turn(
         except Exception:
             logger.warning("Could not decode the attached image; continuing without it.")
 
-    if not retrieved and not has_image:
+    if _is_price_question(text) and not has_image:
+        # A price question gets the price answer, whatever the retrieval found: a
+        # feasibility study holds production costs, and a cost is not today's price.
+        named = rag_pipeline.detect_crops(text) or []
+        price_crop = (named[0] if named else "") or crop_hint
+        raw_answer = with_engineer_closing(
+            price_reply(language, crop=price_crop, has_costs=_has_cost_data(price_crop)),
+            language=language,
+            grounded=False,
+        )
+    elif not retrieved and not has_image:
         # Nothing in the files answers this. Say so in one sentence and show what the files
         # do hold, instead of circling the question with advice from a neighbouring page.
         named = rag_pipeline.detect_crops(text) or []

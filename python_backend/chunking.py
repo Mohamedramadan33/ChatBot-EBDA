@@ -510,6 +510,36 @@ def pdf_chunks(path: Path) -> Iterator[Chunk]:
             )
 
 
+_BARE_NUMBER = re.compile(r"^\s*\d+(?:\.\d+)?\s*$")
+_CROP_HEADER = re.compile(r"(المحصول|محصول|محاصيل|النبات|crop|plant)", re.IGNORECASE)
+_CROP_SPLIT = re.compile(r"[،,;/]")
+
+
+def _row_primary_and_crop(values: list[str], headers: list[str]) -> tuple[str, str]:
+    """What names this row, and which crop it is about.
+
+    A sheet whose first column is a row counter ("م" = 1, 2, 3 ...) used to hand that
+    number in as the crop, which then showed up as a crop called "1.0". The row's own name
+    is its first real text cell, and the crop comes from a column that says it holds crops.
+    """
+    primary = ""
+    for value in values:
+        if value and not _BARE_NUMBER.match(value):
+            primary = value
+            break
+    crop = ""
+    for index, header in enumerate(headers):
+        if index >= len(values) or not values[index]:
+            continue
+        if _CROP_HEADER.search(header or "") and not _BARE_NUMBER.match(values[index]):
+            # "الذرة, الحمص, الكزبرة": the first crop names the row, the rest stay in the text.
+            crop = _CROP_SPLIT.split(values[index])[0].strip()
+            break
+    if not crop and primary and not _BARE_NUMBER.match(primary):
+        crop = primary
+    return primary, crop
+
+
 def xlsx_chunks(path: Path) -> Iterator[Chunk]:
     workbook = load_workbook(filename=str(path), read_only=True, data_only=True)
     try:
@@ -536,7 +566,9 @@ def xlsx_chunks(path: Path) -> Iterator[Chunk]:
                 ]
                 if not pairs:
                     continue
-                primary = values[0] if values and values[0] else f"صف {row_number}"
+                primary, crop = _row_primary_and_crop(values, headers)
+                if not primary:
+                    primary = f"صف {row_number}"
                 body = " | ".join(pairs)
                 axis = axis_for_heading(primary)
                 axis_id = axis.id if axis else GENERAL_AXIS.id
@@ -548,7 +580,7 @@ def xlsx_chunks(path: Path) -> Iterator[Chunk]:
                             "format": "XLSX",
                             "doc_kind": "table_row",
                             "source_type": "local_file",
-                            "crop": primary[:80],
+                            "crop": crop[:80],
                             "axis": axis_id,
                             "axis_label": axis_label(axis_id),
                             "section": f"{sheet_name} · صف {row_number} ({primary[:50]})",

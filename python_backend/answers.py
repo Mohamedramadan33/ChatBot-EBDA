@@ -285,6 +285,30 @@ NO_ANSWER_AGAIN = {
 }
 
 
+# A market price is not in these files, and a production cost is not a price. The reply
+# says both plainly instead of handing back a number from a feasibility study.
+PRICE_LEAD = {
+    "ar": "مفيش عندي أسعار. اللي عندي دراسة جدوى بتكاليف إنتاج مش سعر السوق النهارده.",
+    "en": "I have no prices. What I have is a feasibility study with production costs, not today's market price.",
+    "de": "Preise habe ich keine. Ich habe eine Machbarkeitsstudie mit Produktionskosten, nicht den heutigen Marktpreis.",
+}
+
+PRICE_COSTS = {
+    "ar": "وفيها تكاليف إنتاج {crop} للفدان مش سعر بيع، وأقدر أطلعلك الأرقام اللي فيها لو تحب.",
+    "en": "It does cover the production cost per feddan for {crop}, not a selling price; I can show those figures if you want.",
+    "de": "Sie enthält die Produktionskosten je Feddan für {crop}, keinen Verkaufspreis; ich kann dir die Zahlen zeigen, wenn du willst.",
+}
+
+
+def price_reply(language: str = "ar", crop: str = "", has_costs: bool = False) -> str:
+    """No price is quoted here, and no cost figure is dressed up as one."""
+    lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
+    body = PRICE_LEAD[lang]
+    if has_costs:
+        body += " " + PRICE_COSTS[lang].format(crop=crop or "")
+    return body
+
+
 def no_answer_reply(
     language: str = "ar",
     crop: str = "",
