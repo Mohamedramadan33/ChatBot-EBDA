@@ -107,7 +107,9 @@ def _format_core(
 
     if channel == "whatsapp":
         wa = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
-        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", wa)
+        # An English gloss after an Arabic word goes; a name or an acronym stays
+        # ("(BMZ)", "(bbw gGmbH)"), which is what the farmer needs to recognise.
+        wa = _drop_english_glosses(wa)
         wa = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"*\1*", wa, flags=re.MULTILINE)
         wa = re.sub(r"^[ \t]*[-*][ \t]+", "• ", wa, flags=re.MULTILINE)
         wa = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", wa)
@@ -142,6 +144,23 @@ def _format_core(
         return fb
 
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
+
+
+_ENGLISH_GLOSS = re.compile(r"(?<=[\u0600-\u06FF])\s*\(([A-Za-z][A-Za-z0-9\s/&.,-]{2,34})\)")
+# Names and acronyms are content, not glosses: "(BMZ)", "(bbw gGmbH)", "(SI/EoL)".
+_KEEP_IN_PARENS = re.compile(r"\b[A-Z]{2,}\b|gGmbH|EoL|DEMETER|Demeter")
+
+
+def _drop_english_glosses(text: str) -> str:
+    """Remove an English gloss after an Arabic word ("الزراعة الحيوية (Biodynamic)") in an
+    Arabic message. English or German replies, and names in parentheses, are left alone."""
+    arabic = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if arabic <= latin:
+        return text
+    return _ENGLISH_GLOSS.sub(
+        lambda match: match.group(0) if _KEEP_IN_PARENS.search(match.group(1)) else "", text
+    )
 
 
 def format_message_for_channel(

@@ -45,18 +45,25 @@ def test_general_documents_cite_their_section():
     assert "Weed Management" in lines[0]
 
 
-def test_answer_with_evidence_gets_a_sources_block():
+def test_answer_with_evidence_keeps_its_sources_internal():
+    """Sources are internal by the user's decision of 2026-12-14 ("مش عايز يجيب الأماكن
+    اللي جاب منها"). The block is still built for the dashboard, but it never enters the
+    text the farmer reads."""
     result = finalize_answer("نقطتين عن الري.", [_hit()])
     assert result["has_evidence"] is True
     assert result["sources_block"]
-    assert result["answer"].endswith(result["sources_block"].strip())
-    assert "الطماطم · الري" in result["answer"]
+    assert result["sources_block"].strip() not in result["answer"]
+    assert "الطماطم · الري" not in result["answer"]
 
 
-def test_answer_without_evidence_is_left_as_written():
+def test_answer_without_evidence_keeps_its_wording():
+    """The visible answer carries the current bullet style (a 💧 or 🌿 before each line).
+    What matters is that the words are untouched and nothing is appended for a turn with
+    no evidence."""
     result = finalize_answer("نصيحة عن الري.", [])
     assert result["has_evidence"] is False
-    assert result["answer"] == "نصيحة عن الري."
+    assert "نصيحة عن الري." in result["answer"]
+    assert result["answer"].strip().endswith("نصيحة عن الري.")
     assert result["citations"] == []
 
 
