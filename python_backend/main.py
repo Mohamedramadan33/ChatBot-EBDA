@@ -22,6 +22,7 @@ from .admin_dashboard import aggregate, render_csv, render_dashboard
 from . import demo_data, durable, organic_guard
 from .axis_intent import detect_axes
 from .answers import (
+    GENERAL_KNOWLEDGE_MARKER,
     axis_gap_answer,
     no_answer_reply,
     price_reply,
@@ -32,7 +33,9 @@ from .answers import (
     engineer_closing,
     engineer_phone,
     finalize_answer,
+    hedges_coverage,
     should_close,
+    strip_unsourced_numbers,
     whatsapp_question_link,
     with_engineer_closing,
 )
@@ -75,12 +78,14 @@ from .handoff import (
 from .idempotency import is_duplicate
 from .media import download_url_bytes, download_whatsapp_media, transcribe_audio
 from .persona import (
+    build_general_answer_prompt,
     ADVISOR_SYSTEM_INSTRUCTION,
     DEMO_SYSTEM_NOTE,
     build_rag_augmented_prompt,
     format_message_for_channel,
 )
 from .rag_pipeline import asks_for_video, AgronomyRAGPipeline
+from .scope import in_scope
 from .registration import RegistrationStore
 from .router import asks_about_joining, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
@@ -1052,6 +1057,8 @@ async def run_advisor_turn(
     )
 
     no_answer = False
+    general_used = False
+    raw_answer = ""
     image_parts: list[Any] = []
     if has_image:
         clean_b64 = re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip()
@@ -1061,7 +1068,11 @@ async def run_advisor_turn(
         except Exception:
             logger.warning("Could not decode the attached image; continuing without it.")
 
-    if _is_price_question(text) and not has_image:
+    if not in_scope(text) and not has_image:
+        # Outside farming, organic farming and the association: a person answers this, not
+        # the model. Decided first, so a price or a video request cannot intercept it.
+        no_answer = True
+    elif _is_price_question(text) and not has_image:
         # A price question gets the price answer, whatever the retrieval found: a
         # feasibility study holds production costs, and a cost is not today's price.
         named = rag_pipeline.detect_crops(search_text or text) or []
@@ -1072,25 +1083,59 @@ async def run_advisor_turn(
             grounded=False,
         )
     elif missing_crop or (not retrieved and not has_image):
-        # Nothing in the files answers this. Say so in one sentence and show what the files
-        # do hold, instead of circling the question with advice from a neighbouring page.
-        no_answer = True
-        named = rag_pipeline.detect_crops(search_text or text) or []
-        named_crop = missing_crop or (named[0] if named else "") or crop_hint
-        # The crop the farmer named is the subject of the sentence, even when it is a crop
-        # the catalogue does not hold: localize_crop only knows the covered ones.
-        subject = localize_crop(named_crop, language) or named_crop
-        raw_answer = no_answer_reply(
-            language=language,
-            crop=subject,
-            question=text,
-        )
+        # Nothing in the files answers this. Inside the farming scope the model answers from
+        # general knowledge, marked as such; a question with nothing farming in it, or an
+        # answer carrying a figure the files do not hold, goes to a person instead.
+        general = ""
+        # A crop the retrieved pages do not mention is a farming question the files do not
+        # hold: it takes the same general-knowledge path, never the neighbouring crop's text.
+        if in_scope(text):
+            general = await asyncio.to_thread(
+                _generate_answer,
+                build_general_answer_prompt(query, language, channel),
+                history,
+                image_parts,
+            )
+        if general and strip_unsourced_numbers(general, [], language=language).strip() == general.strip():
+            # The marker is added after formatting: the answer cleaner treats a line about
+            # "the files" as talk about our own bookkeeping and drops it.
+            raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
+            escalated = "[[NEEDS_ENGINEER]]" in general
+            general_used = True
+            no_answer = False
+        else:
+            no_answer = True
+        if not no_answer:
+            raw_answer = raw_answer or ""
     elif axis_gap:
         raw_answer = axis_gap_answer(
             asked_axes, language, crop_hint or ", ".join(rag_pipeline.detect_crops(text) or [])
         )
     else:
         raw_answer = await asyncio.to_thread(_generate_answer, prompt, history, image_parts)
+
+    if raw_answer and not no_answer and not general_used and hedges_coverage(raw_answer):
+        # The files answered nothing and the model said so itself. The farming scope says
+        # answer it, so ask again for general knowledge, with the same no-figure guard.
+        general = await asyncio.to_thread(
+            _generate_answer,
+            build_general_answer_prompt(query, language, channel),
+            history,
+            image_parts,
+        )
+        if general and strip_unsourced_numbers(general, [], language=language).strip() == general.strip():
+            raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
+            escalated = "[[NEEDS_ENGINEER]]" in general
+            general_used = True
+
+    if no_answer:
+        named = rag_pipeline.detect_crops(search_text or text) or []
+        named_crop = missing_crop or (named[0] if named else "") or crop_hint
+        # The crop the farmer named is the subject of the sentence, even when it is a crop
+        # the catalogue does not hold: localize_crop only knows the covered ones.
+        subject = localize_crop(named_crop, language) or named_crop
+        raw_answer = no_answer_reply(language=language, crop=subject, question=text)
+
     if not raw_answer:
         if language != "ar" and retrieved and not has_image:
             # The extractive fallback would quote Arabic at a reader who asked in English.
@@ -1114,7 +1159,7 @@ async def run_advisor_turn(
     }
     # A video request always gets its cards: the link comes from the chunk's own metadata, not
     # from the model remembering to write one.
-    if asks_for_video(query):
+    if asks_for_video(query) and not no_answer:
         video_links = [
             hit for hit in retrieved if hit.get("doc_kind") == "video" and hit.get("video_url")
         ][:2]
@@ -1181,9 +1226,16 @@ async def run_advisor_turn(
     answer_text = with_engineer_closing(
         answer_text,
         language=language,
-        grounded=finalized["has_evidence"],
+        # A general-knowledge answer is still an answer: no closing line unless the model
+        # itself asked for a person.
+        grounded=True if general_used else finalized["has_evidence"],
         escalated=escalated,
     )
+    if general_used:
+        # A general-knowledge answer says so in its first line, before any advice.
+        answer_text = (
+            f"{GENERAL_KNOWLEDGE_MARKER.get(language, GENERAL_KNOWLEDGE_MARKER['ar'])}\n\n{answer_text}"
+        )
     if no_answer:
         # A reply with nothing behind it ends with a way to reach a person: the closing line
         # carries the number, the link opens the chat. The link goes on last, untouched by
