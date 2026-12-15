@@ -1185,8 +1185,12 @@ async def run_advisor_turn(
         escalated=escalated,
     )
     if no_answer:
-        # A reply with nothing behind it ends with a way to reach a person. The link goes on
-        # last, untouched by the formatting that shapes the answer above it.
+        # A reply with nothing behind it ends with a way to reach a person: the closing line
+        # carries the number, the link opens the chat. The link goes on last, untouched by
+        # the formatting that shapes the answer above it.
+        closing = engineer_closing(language)
+        if closing and closing not in answer_text:
+            answer_text = f"{answer_text}\n\n{closing}"
         link = whatsapp_question_link(text, language)
         if link and "wa.me/" not in answer_text:
             answer_text = f"{answer_text}\n\n{link}"

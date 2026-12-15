@@ -51,6 +51,8 @@ def test_the_vanilla_question_gets_the_no_answer_reply(monkeypatch):
     answer = result["answer"]
     assert "معنديش معلومة" in answer
     assert "الفانيلا" in answer
+    # The farmer still gets a person to call, not only a button.
+    assert "كلم المهندس المختص" in answer
     assert "السبعينى" not in answer and "سوھاج" not in answer
 
 
