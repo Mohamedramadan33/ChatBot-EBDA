@@ -409,6 +409,18 @@ async def _general_answer(
     return answer
 
 
+# A provider hiccup, not a verdict: Google answers 503 UNAVAILABLE ("high demand") and 504
+# DEADLINE_EXCEEDED on a busy minute, and a read timeout is the same kind of thing. Those
+# earn one more try; a rejected key or a retired model does not.
+_HICCUP_MARKERS = ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "TIMEOUT", "TIMED OUT")
+GENERATION_RETRY_DELAY_SECONDS = float(os.environ.get("GENERATION_RETRY_DELAY_SECONDS", "1.5"))
+
+
+def _is_a_hiccup(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".upper()
+    return any(marker in text for marker in _HICCUP_MARKERS)
+
+
 def _generate_answer(
     prompt: str,
     history: list[Any],
@@ -441,31 +453,44 @@ def _generate_answer(
 
     call_cap = max(0.1, float(settings.generation_call_timeout_seconds))
     deadline = time.monotonic() + max(0.0, float(settings.generation_budget_seconds))
+    # One more try for a provider hiccup, and only one: a busy minute at Google is not an
+    # answer, and «مفيش معلومة» is the wrong thing to tell a farmer because a model was
+    # briefly unavailable. The retry lives inside the same budget, so a bad minute cannot
+    # stretch the turn past what the turn already allows. (15 Dec)
+    retries_left = 1
     for candidate_model in dict.fromkeys(candidates):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.05:
-            logger.warning("Generation budget spent before trying %s", candidate_model)
-            break
-        # The call gets the smaller of its own cap and what is left of the budget.
-        timeout_ms = int(min(call_cap, remaining) * 1000)
-        try:
-            response = genai_client.models.generate_content(
-                model=candidate_model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.0 if deterministic else None,
-                    http_options=types.HttpOptions(timeout=timeout_ms),
-                ),
-            )
-            text = (response.text or "").strip()
-            if text:
-                GENERATION_ERROR = None
-                return text
-        except Exception as exc:
-            # A rejected key, a quota, a retired model: the turn still has to answer.
-            last_error = exc
-            logger.warning("Generation failed on %s: %s", candidate_model, exc)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                logger.warning("Generation budget spent before trying %s", candidate_model)
+                break
+            # The call gets the smaller of its own cap and what is left of the budget.
+            timeout_ms = int(min(call_cap, remaining) * 1000)
+            try:
+                response = genai_client.models.generate_content(
+                    model=candidate_model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.0 if deterministic else None,
+                        http_options=types.HttpOptions(timeout=timeout_ms),
+                    ),
+                )
+                text = (response.text or "").strip()
+                if text:
+                    GENERATION_ERROR = None
+                    return text
+                break
+            except Exception as exc:
+                # A rejected key, a quota, a retired model: the turn still has to answer.
+                last_error = exc
+                logger.warning("Generation failed on %s: %s", candidate_model, exc)
+                pause = min(GENERATION_RETRY_DELAY_SECONDS, max(0.0, deadline - time.monotonic()))
+                if retries_left and _is_a_hiccup(exc) and pause > 0.05:
+                    retries_left -= 1
+                    time.sleep(pause)
+                    continue
+                break
     if last_error:
         GENERATION_ERROR = f"{type(last_error).__name__}: {last_error}"[:400]
         logger.error("Generation failed on every candidate model: %s", last_error)
