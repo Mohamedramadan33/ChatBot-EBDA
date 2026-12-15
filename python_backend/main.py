@@ -1413,11 +1413,18 @@ async def widget_script() -> Response:
 async def embed_demo(request: Request, lang: str = Query(default="ar")) -> Response:
     """Demo page showing the widget and the exact snippet to paste, in the page language."""
     # The mount prefix counts: served at /widget/embed, the snippet has to point at
-    # /widget/widget.js, or the page asks for a file that is not there. (15 Dec)
+    # /widget/widget.js, or the page asks for a file that is not there.
+    # The scheme does too: a proxy terminates TLS and hands the app a plain http request, so
+    # request.base_url alone would print an http snippet that an https page refuses to load.
+    # The forwarded headers say what the visitor actually used. (15 Dec)
     mounted_at = (request.scope.get("root_path") or "").rstrip("/")
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    scheme = forwarded_proto or request.url.scheme or "http"
+    forwarded_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    host = forwarded_host or request.url.netloc
     base_url = (
         os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
-        or f"{str(request.base_url).rstrip('/')}{mounted_at}"
+        or f"{scheme}://{host}{mounted_at}"
     )
     return Response(content=render_embed_page(base_url, lang), media_type="text/html; charset=utf-8")
 

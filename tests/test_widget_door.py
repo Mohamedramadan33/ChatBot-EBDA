@@ -74,3 +74,18 @@ def test_the_embed_page_points_the_snippet_at_the_prefix(monkeypatch, page_and_w
 
     assert "/widget/widget.js" in html, "the page has to load the script it is actually served from"
     assert 'data-api="http://testserver/widget"' in html
+
+
+def test_the_snippet_carries_the_scheme_the_visitor_used(monkeypatch, page_and_widget_door):
+    """A proxy terminates TLS and the app sees http; the snippet must not send the page to
+    an http script that an https site refuses to load."""
+    engine, _, client = page_and_widget_door
+    _stub(monkeypatch, engine)
+
+    html = client.get(
+        "/widget/embed",
+        headers={"x-forwarded-proto": "https", "x-forwarded-host": "ebda.example.hf.space"},
+    ).text
+
+    assert 'data-api="https://ebda.example.hf.space/widget"' in html
+    assert "http://ebda.example.hf.space" not in html
