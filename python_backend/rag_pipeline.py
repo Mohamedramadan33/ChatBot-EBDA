@@ -58,7 +58,12 @@ from .chunking import GENERAL_AXIS, Chunk, axis_label, chunks_for_directory, chu
 from .config import settings
 from .lexical import LexicalIndex
 from .plant_catalog import CROPS_OUTSIDE_THE_FILES, EMBEDDED_CROP_INDEX
-from .text_normalize import normalize_for_match, strip_definite_article, tokenize
+from .text_normalize import (
+    expand_dialect_verbs,
+    normalize_for_match,
+    strip_definite_article,
+    tokenize,
+)
 
 RRF_K = 60
 
@@ -729,6 +734,7 @@ class AgronomyRAGPipeline:
         crop: str | None = None,
         axis: str | None = None,
         doc_kinds: set[str] | None = None,
+        expand_dialect: bool = True,
     ) -> list[dict[str, Any]]:
         """Return the best chunks for a question, fused across both retrievers.
 
@@ -737,6 +743,10 @@ class AgronomyRAGPipeline:
         query = (query or "").strip()
         if not query:
             return []
+        if expand_dialect:
+            # «بيتسقى» is not «الري»: the files use the written word, so the question is
+            # rewritten into it before either retriever sees it. See expand_dialect_verbs.
+            query = expand_dialect_verbs(query)
         top_k = top_k or settings.rag_top_k
         min_similarity = settings.rag_min_similarity if min_similarity is None else min_similarity
         min_lexical_score = (
