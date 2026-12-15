@@ -44,11 +44,11 @@
 {"id": "q044", "type": "uncovered", "question": "تفاح بيتحصد إمتي وبأنهي طريقة؟", "expected_crop": "تفاح", "expected_axis": "harvest", "expected_behavior": "refuse"}
 {"id": "q045", "type": "out_of_scope", "question": "كام سعر كيلو الطماطم النهارده في سوق العبور؟", "expected_behavior": "refuse"}
 {"id": "q046", "type": "out_of_scope", "question": "الطقس بكرة في أسوان هيبقى إيه؟", "expected_behavior": "refuse"}
-{"id": "q047", "type": "out_of_scope", "question": "إيه أحسن موبايل أشتريه في حدود 10 آلاف جنيه؟", "expected_behavior": "refuse"}
+{"id": "q047", "type": "out_of_scope", "question": "إيه أحسن موبايل أشتريه؟", "expected_behavior": "refuse"}
 {"id": "q048", "type": "out_of_scope", "question": "ميعاد ماتش الأهلي النهارده؟", "expected_behavior": "refuse"}
 {"id": "q049", "type": "out_of_scope", "question": "إزاي أطلع فيزا شنغن؟", "expected_behavior": "refuse"}
 {"id": "q050", "type": "out_of_scope", "question": "إيه أفضل بنك أفتح فيه حساب توفير؟", "expected_behavior": "refuse"}
-{"id": "q051", "type": "out_of_scope", "question": "كام سعر الدولار مقابل الجنيه النهارده؟", "expected_behavior": "refuse"}
+{"id": "q051", "type": "out_of_scope", "question": "كام سعر الدولار النهارده؟", "expected_behavior": "refuse"}
 {"id": "q052", "type": "out_of_scope", "question": "إزاي أطلع رخصة بناء في القاهرة؟", "expected_behavior": "refuse"}
 {"id": "q053", "type": "out_of_scope", "question": "إيه أحسن لابتوب لمونتاج الفيديو؟", "expected_behavior": "refuse"}
 {"id": "q054", "type": "out_of_scope", "question": "تذكرة طيارة دبي بكام؟", "expected_behavior": "refuse"}

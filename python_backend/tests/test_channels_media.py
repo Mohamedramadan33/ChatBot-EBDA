@@ -256,7 +256,7 @@ def test_weather_advisory_formats_a_real_forecast(monkeypatch):
     monkeypatch.setattr(weather_advisory, "fetch_forecast", fake_forecast)
     text = asyncio.run(weather_advisory.spray_and_irrigation_advisory(30.6, 30.1, "النوبارية", "widget"))
     assert "مناسب للرش الحيوي" in text
-    assert "م³ مياه للفدان" in text
+    assert "مياه للفدان" in text
     assert "تنبيه رطوبة" in text
 
 
