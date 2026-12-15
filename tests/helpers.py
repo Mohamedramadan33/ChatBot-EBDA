@@ -43,6 +43,10 @@ class StubRag:
     def detect_crops(self, query: str) -> list[str]:
         return [CROP] if CROP in (query or "") else []
 
+    def uncovered_crop(self, query: str, hits) -> str:  # noqa: ARG002
+        # The stub's corpus holds one crop, and every question it is given names that crop.
+        return ""
+
     def retrieve(self, query: str, top_k: int | None = None, **kwargs: Any):  # noqa: ARG002
         if CROP not in (query or ""):
             return []

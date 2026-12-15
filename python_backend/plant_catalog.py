@@ -427,3 +427,35 @@ def score_crops_for_land(combined_notes: str, top_n: int = 6) -> list[dict[str, 
 
     scored.sort(key=lambda x: x[0], reverse=True)
     return [s[1] for s in scored[:top_n]]
+
+# Crops farmers ask about that the association's files hold nothing on. The list exists so a
+# question about one of them is answered with an honest "no information" instead of the
+# nearest crop the files do hold: onion advice for a vanilla field is worse than no answer.
+# Arabic, English and German spellings, because the bot answers in all three.
+CROPS_OUTSIDE_THE_FILES: list[tuple[str, list[str]]] = [
+    ("الفانيلا", ["فانيلا", "vanilla", "vanille"]),
+    ("الكيوي", ["كيوي", "kiwi"]),
+    ("المانجو", ["مانجو", "مانجا", "mango"]),
+    ("الموز", ["موز", "banana", "banane"]),
+    ("القهوة", ["قهوة", "بن", "coffee", "kaffee"]),
+    ("الكاكاو", ["كاكاو", "cocoa", "kakao"]),
+    ("الأفوكادو", ["افوكادو", "avocado"]),
+    ("الأناناس", ["اناناس", "pineapple", "ananas"]),
+    ("البابايا", ["بابايا", "papaya"]),
+    ("الليتشي", ["ليتشي", "lychee"]),
+    ("الكينوا", ["كينوا", "quinoa"]),
+    ("جوز الهند", ["جوز الهند", "نارجيل", "coconut", "kokosnuss"]),
+    ("التين الشوكي", ["تين شوكي", "برشومي", "prickly pear"]),
+    ("البلوبيري", ["بلوبيري", "blueberry", "blaubeere"]),
+    ("الفستق", ["فستق", "pistachio", "pistazie"]),
+    ("اللوز", ["لوز", "almond", "mandel"]),
+    ("قصب السكر", ["قصب السكر", "قصب", "sugar cane", "zuckerrohr"]),
+    ("بنجر السكر", ["بنجر", "sugar beet"]),
+    ("القطن", ["قطن", "cotton", "baumwolle"]),
+    ("السمسم", ["سمسم", "sesame", "sesam"]),
+    ("عباد الشمس", ["عباد الشمس", "sunflower", "sonnenblume"]),
+    ("الثوم", ["ثوم", "garlic", "knoblauch"]),
+    ("البطاطا", ["بطاطا", "بطاطس", "sweet potato"]),
+    ("العنب", ["عنب", "grape", "traube"]),
+    ("النخيل", ["نخيل", "بلح", "تمر", "date palm"]),
+]
