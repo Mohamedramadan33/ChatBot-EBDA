@@ -28,14 +28,41 @@ from ..text_normalize import normalize_for_match, strip_definite_article
 
 QUESTIONS = Path(__file__).with_name("questions.jsonl")
 HOLDOUT = Path(__file__).with_name("holdout_questions.jsonl")
+# The expected keywords are the association's own figures, so they are not in the
+# repository: they come from the private data directory when it is there. Without them the
+# question set still runs; only the answer-scoring layer is off, and the run says so.
+EXPECTATIONS = Path(settings.data_dir) / "eval_expectations.jsonl"
+
+# Set by load_questions(): whether the expected keywords were available for this run.
+HAS_EXPECTATIONS = False
+
+
+def _load_expectations() -> dict[str, list[str]]:
+    if not EXPECTATIONS.exists():
+        return {}
+    rows = {}
+    for line in EXPECTATIONS.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("id"):
+            rows[row["id"]] = row.get("expect_any_of") or []
+    return rows
 
 
 def load_questions() -> list[dict[str, Any]]:
-    return [
+    global HAS_EXPECTATIONS
+    questions = [
         json.loads(line)
         for line in QUESTIONS.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    expected = _load_expectations()
+    HAS_EXPECTATIONS = bool(expected)
+    for question in questions:
+        if question.get("type") == "answerable" and expected.get(question["id"]):
+            question["expect_any_of"] = expected[question["id"]]
+    return questions
 
 
 def load_holdout() -> list[dict[str, Any]]:
@@ -184,6 +211,9 @@ def score_answer(answer: str, question: dict[str, Any], has_evidence: bool = Tru
         return {"id": question["id"], "correct": refused, "kind": "refusal", "detail": "refused" if refused else "answered as if sourced"}
 
     expected = [normalize_for_match(anchor) for anchor in question.get("expect_any_of", [])]
+    if not expected:
+        # No private expected-keyword row for this question: nothing to score against.
+        return {"id": question["id"], "correct": None, "kind": "unscored"}
     found = [anchor for anchor in expected if anchor and anchor in normalized_answer]
     citation_ok = (
         normalize_for_match(question["expected_crop"]) in normalized_answer
@@ -251,6 +281,13 @@ def main() -> int:
     print(f"vectors: {'on' if pipeline.vector_enabled else 'off'} {pipeline.vector_error or ''}")
 
     questions = load_questions()
+    if HAS_EXPECTATIONS:
+        print(f"expectations: private set loaded from {EXPECTATIONS}")
+    else:
+        print(
+            f"expectations: none at {EXPECTATIONS} - answer scoring is off for this run; "
+            "retrieval and holdout scores still stand"
+        )
     if args.sweep:
         sweep(pipeline, questions, top_k=args.top_k)
         return 0
@@ -288,20 +325,28 @@ def main() -> int:
                 finalized = finalize_answer(raw, hits)
                 scored = score_answer(finalized["answer"], question, has_evidence=finalized["has_evidence"])
                 rows.append(scored)
-                flag = "ok " if scored["correct"] else "BAD"
+                flag = "skip" if scored["correct"] is None else ("ok " if scored["correct"] else "BAD")
                 print(f"  {flag} {scored['id']} {question['question'][:60]}")
             grounded = [row for row in rows if row["kind"] == "grounded"]
             refusals = [row for row in rows if row["kind"] == "refusal"]
+            unscored = [row for row in rows if row["kind"] == "unscored"]
             report["answers"] = {
                 "grounded_correct": sum(1 for row in grounded if row["correct"]),
                 "grounded_total": len(grounded),
                 "refused_correctly": sum(1 for row in refusals if row["correct"]),
                 "refusal_total": len(refusals),
+                "unscored_total": len(unscored),
+                "expectations_available": HAS_EXPECTATIONS,
                 "rows": rows,
             }
             print(
                 f"answers: {report['answers']['grounded_correct']}/{len(grounded)} grounded correct | "
                 f"{report['answers']['refused_correctly']}/{len(refusals)} correctly refused"
+                + (
+                    f" | {len(unscored)} not scored: no private expectations for them"
+                    if unscored
+                    else ""
+                )
             )
 
     holdout = score_holdout(pipeline, top_k=args.top_k)

@@ -1,7 +1,13 @@
 """Routing: free text is the default; only explicit commands enter a flow."""
 from __future__ import annotations
 
-from python_backend.router import menu_text, route_message
+from python_backend.router import (
+    REGISTRATION_HINT,
+    asks_about_joining,
+    menu_text,
+    route_message,
+    thanks_text,
+)
 
 
 def test_a_real_question_is_not_swallowed_by_the_flow():
@@ -34,3 +40,25 @@ def test_menu_offers_free_text_first():
     text = menu_text()
     assert "سؤالك الزراعي" in text
     assert "تسجيل" in text
+
+
+def test_thanks_get_a_courteous_reply_in_every_language():
+    for phrase in ("شكرا جزيلا", "thanks", "Danke schön"):
+        assert route_message(phrase).kind == "thanks", phrase
+    assert "العفو" in thanks_text("ar")
+    assert "welcome" in thanks_text("en")
+    assert "Gern geschehen" in thanks_text("de")
+
+
+def test_a_joining_question_is_answered_and_then_points_at_registration():
+    for question in (
+        "إزاي أنضم للجمعية؟",
+        "How do I join the association?",
+        "Wie kann ich dem Verein beitreten?",
+    ):
+        assert asks_about_joining(question) is True, question
+        # It is still a real question: retrieval answers it, the hint comes after.
+        assert route_message(question).kind == "rag", question
+    # A farming question with no joining intent gets no registration hint.
+    assert asks_about_joining("الطماطم بيتسقى إزاي؟") is False
+    assert "تسجيل" in REGISTRATION_HINT

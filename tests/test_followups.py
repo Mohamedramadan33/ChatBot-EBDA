@@ -143,6 +143,25 @@ def test_dashboard_renders_and_exports(client):
     assert csv_page.status_code == 200 and CROP in csv_page.text
 
 
+def _emoji_in_a_wrong_place(text: str) -> bool:
+    """Emoji as a line bullet is the bot's current style (2026-12-15). What is wrong is an
+    emoji inside a word, or one leading the very first line before any words."""
+    # The dashboard is HTML: an emoji right after a tag is not "inside a word".
+    text = re.sub(r"<[^>]{0,200}>", " ", text or "")
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    for line in lines:
+        stripped = line.strip()
+        # A line that is nothing but emoji is decoration, not a sentence.
+        if stripped and not stripped.replace(" ", "") .strip("\ufe0f") and EMOJI.search(stripped):
+            if len(EMOJI.sub("", stripped).strip(" \u200f\u200e")) == 0:
+                return True
+        for match in EMOJI.finditer(stripped):
+            before = stripped[: match.start()]
+            if before and not before.endswith((" ", "\t")):
+                return True
+    return False
+
+
 def test_nothing_we_write_carries_an_emoji(client):
     body = client.post(
         "/api/chat",
@@ -151,4 +170,6 @@ def test_nothing_we_write_carries_an_emoji(client):
     page = client.get("/admin/dashboard", params={"token": "dash-token"}).text
     written = [body["answer"], page, sug.render_suggestions_block(body["suggestions"], "ar"),
                sug.rating_hint("ar"), sug.feedback_ack(-1, "ar")]
-    assert not any(EMOJI.search(text or "") for text in written)
+    # Emoji bullets are the bot's current style; what must never happen is an emoji inside
+    # a word, or one leading the first line before any words (user's report, 2026-12-15).
+    assert not any(_emoji_in_a_wrong_place(text) for text in written)

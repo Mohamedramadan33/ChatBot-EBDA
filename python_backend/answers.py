@@ -14,6 +14,8 @@ The closing line is one function, so turning it on for every answer is one const
 """
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import os
 import re
 from typing import Any
@@ -260,28 +262,18 @@ def axis_gap_answer(axes: list[str], language: str = "ar", crop: str = "") -> st
 # A question the files do not answer gets one plain sentence first, then what the files do
 # hold. The farmer asked something specific; hearing "I do not have that" beats a paragraph
 # that circles the question and answers a neighbouring one.
-NO_ANSWER_LEAD = {
-    "ar": "مفيش عندي معلومة عن ده في ملفات الجمعية.",
-    "en": "I have no information about that in the association's files.",
-    "de": "Dazu habe ich in den Dateien des Verbands keine Angaben.",
+# One sentence, and nothing else: no list of the crops the files do hold, because a farmer
+# who asked about onions does not want to hear about tomatoes, and no money emoji on a reply
+# that is not about money.
+NO_ANSWER_ONE_LINE = {
+    "ar": "معنديش معلومة عن {topic}.",
+    "en": "I have no information about {topic}.",
+    "de": "Dazu habe ich keine Angaben: {topic}.",
 }
-
-NO_ANSWER_TOPICS = {
-    "ar": "اللي عندي بيغطي: {topics}.",
-    "en": "What I do have covers: {topics}.",
-    "de": "Was ich habe, deckt ab: {topics}.",
-}
-
-NO_ANSWER_CROP_GAP = {
-    "ar": "عندي عن {crop}: {topics}. الموضوع اللي سألت عنه مش من ضمنهم.",
-    "en": "For {crop} I have: {topics}. What you asked about is not among them.",
-    "de": "Zu {crop} habe ich: {topics}. Das Gefragte ist nicht dabei.",
-}
-
-NO_ANSWER_AGAIN = {
-    "ar": "لو تحب تسأل بصيغة تانية، ابعتها وأنا أدور تاني.",
-    "en": "If you want to ask it another way, send it and I will look again.",
-    "de": "Wenn du es anders formulieren möchtest, schick es, dann suche ich erneut.",
+NO_ANSWER_TOPIC = {
+    "ar": "الموضوع ده",
+    "en": "that",
+    "de": "dieses Thema",
 }
 
 
@@ -395,25 +387,39 @@ def no_answer_reply(
     crop: str = "",
     subjects: list[str] | None = None,
     available: list[str] | None = None,
+    question: str = "",
 ) -> str:
-    """The answer when the files hold nothing for this question.
+    """The answer when the files hold nothing for this question: one sentence.
 
-    ``subjects`` is what the files do hold for the crop the question named, so a farmer who
-    asked about onion storage gets the onion subjects that exist. Without a crop, the reply
-    lists the crops the files cover.
+    ``subjects`` and ``available`` are accepted and ignored on purpose. Listing the crops the
+    files do cover reads as a shrug and buries the one thing the farmer needs, which is a
+    person to ask. The engineer closing line carries the number, and when a handoff number is
+    configured the question travels with a WhatsApp button so the farmer does not retype it.
     """
     lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
-    # One sentence and its list stay in one paragraph: a bare list on its own line reads as
-    # a heading, and a heading about what we hold is not what the farmer asked for.
-    lead = NO_ANSWER_LEAD[lang]
-    listed = [item.strip() for item in (subjects or []) if item and item.strip()]
-    if crop and listed:
-        lead += " " + NO_ANSWER_CROP_GAP[lang].format(crop=crop, topics="، ".join(listed))
-    else:
-        topics = [item.strip() for item in (available or []) if item and item.strip()][:8]
-        if topics:
-            lead += " " + NO_ANSWER_TOPICS[lang].format(topics="، ".join(topics))
-    return lead + "\n\n" + NO_ANSWER_AGAIN[lang]
+    topic = (crop or "").strip() or NO_ANSWER_TOPIC[lang]
+    line = NO_ANSWER_ONE_LINE[lang].format(topic=topic)
+    answer = with_engineer_closing(line, language=lang, grounded=False)
+    link = whatsapp_question_link(question, lang)
+    return f"{answer}\n\n{link}" if link else answer
+
+
+def whatsapp_question_link(question: str, language: str = "ar") -> str:
+    """A wa.me link that opens WhatsApp with the farmer's own question already written."""
+    number = (os.environ.get("HANDOFF_WHATSAPP_NUMBER") or "").strip()
+    digits = re.sub(r"[^\d]", "", number)
+    body = (question or "").strip()
+    if not digits or not body:
+        return ""
+    label = {
+        "ar": "📱 ابعت سؤالك للمهندس على واتساب",
+        "en": "📱 Send your question to the engineer on WhatsApp",
+        "de": "📱 Schicken Sie Ihre Frage dem Ingenieur per WhatsApp",
+    }.get(language, "📱 WhatsApp")
+    return (
+        f'<a class="ebda-wa" href="https://wa.me/{digits}?text={quote(body)}" '
+        f'target="_blank" rel="noopener">{label}</a>'
+    )
 
 
 # A reply that hedges its own coverage gets the handoff line underneath it, so a partial

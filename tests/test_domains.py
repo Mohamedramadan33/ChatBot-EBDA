@@ -23,7 +23,7 @@ CROP = "الطماطم"
 
 SERVICES_HITS = [
     {"crop": "", "axis": "services", "axis_label": "خدمات الجمعية", "source": "demo_services_ar.md",
-     "section": "العضوية", "text": "العضوية السنوية: [قيمة تجريبية] جنيه للفدان، والتجديد قبل نهاية السنة."},
+     "section": "العضوية", "text": "العضوية السنوية: [قيمة تجريبية] للفدان، والتجديد قبل نهاية السنة."},
 ]
 EDUCATION_HITS = [
     {"crop": "", "axis": "education", "axis_label": "الإرشاد والتعليم", "source": "demo_education_ar.md",

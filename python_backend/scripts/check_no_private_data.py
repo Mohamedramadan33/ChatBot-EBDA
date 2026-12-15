@@ -41,6 +41,73 @@ FORBIDDEN_PATH_PATTERNS = (
     (re.compile(r"firebase-applet-config\.json$"), "Firebase config with an embedded API key"),
 )
 
+# The association's own figures, written the way the records write them. A number with a
+# currency, a volume or a rate in it is the association's data, not code: it belongs in
+# DATA_DIR, never in the repository. Searching for "جنيه" alone missed "ج.م" for weeks.
+PRIVATE_CONTENT_PATTERNS = (
+    (re.compile(r"ج\.م"), "a cost in Egyptian pounds (ج.م)"),
+    (re.compile(r"جنيه"), "a cost in Egyptian pounds (جنيه)"),
+    (re.compile(r"م³"), "a volume of compost or water (م³)"),
+    (re.compile(r"كجم\s*/\s*فدان"), "a rate per feddan (كجم/فدان)"),
+    (re.compile(r"(?i)sekem"), "a supplier name (SEKEM)"),
+    (re.compile(r"سيكم"), "a supplier name (سيكم)"),
+    (re.compile(r"صخر فوسفات"), "an input product (صخر فوسفات)"),
+)
+
+# This file names the markers it looks for, so it cannot be scanned for them, and neither
+# can its own test: a test that proves the guard catches "ج.م" has to write "ج.م".
+SELF = Path(__file__).name
+SELF_TESTS = {"test_no_private_data.py"}
+
+# Code that has to write one of the markers because that is its job: a detector that
+# recognises a price question, or a unit the app computes itself. An exemption names the
+# exact line and a snippet from it, so it stops applying the moment the line moves or the
+# code changes: a stale exemption fails the check instead of hiding new data. Every entry
+# carries its reason, and --list-exemptions prints them for review.
+EXEMPTIONS: tuple[dict[str, object], ...] = (
+    {
+        "path": "python_backend/main.py",
+        "line": 699,
+        "snippet": "(جنيه|جنية|ريال|دولار",
+        "reason": "regex that recognises a question about a price; it holds no figure",
+    },
+    {
+        "path": "python_backend/rag_pipeline.py",
+        "line": 798,
+        "snippet": 'cost_terms = ("جنيه", "ج.م"',
+        "reason": "the words that route a question to the cost material; no figure",
+    },
+    {
+        "path": "server/rag/axisIntent.ts",
+        "line": 11,
+        "snippet": '"سيكم", "sekem"',
+        "reason": "seed vocabulary for the certification axis; a keyword, not a supplier record",
+    },
+    {
+        "path": "python_backend/weather_advisory.py",
+        "line": 95,
+        "snippet": "م³/م³",
+        "reason": "a soil-moisture unit computed from the weather, not the association's figure",
+    },
+    {
+        "path": "python_backend/weather_advisory.py",
+        "line": 99,
+        "snippet": "م³ مياه للفدان",
+        "reason": "unit conversion computed at request time, not association data",
+    },
+)
+
+
+def _is_exempt(path: str, number: int, line: str) -> bool:
+    for exemption in EXEMPTIONS:
+        if (
+            exemption["path"] == path
+            and int(exemption["line"]) == number
+            and str(exemption["snippet"]) in line
+        ):
+            return True
+    return False
+
 # Cheap but effective: real credential formats, not prose.
 SECRET_PATTERNS = (
     (re.compile(r"AIza[0-9A-Za-z_\-]{35}"), "Google API key"),
@@ -86,13 +153,39 @@ def check_contents(files: list[str]) -> list[str]:
         for pattern, label in SECRET_PATTERNS:
             if pattern.search(text):
                 problems.append(f"{path}: looks like a {label}")
+        if candidate.name == SELF or candidate.name in SELF_TESTS:
+            continue
+        for pattern, label in PRIVATE_CONTENT_PATTERNS:
+            hits = 0
+            for number, line in enumerate(text.splitlines(), start=1):
+                if not pattern.search(line):
+                    continue
+                if _is_exempt(path, number, line):
+                    continue
+                problems.append(f"{path}:{number}: {label} -> {line.strip()[:140]}")
+                hits += 1
+                if hits >= 40:
+                    problems.append(f"{path}: more than 40 lines with {label}, stopped listing")
+                    break
     return problems
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--warn-only", action="store_true", help="report but exit 0")
+    parser.add_argument(
+        "--list-exemptions", action="store_true", help="print every exemption with its reason"
+    )
     args = parser.parse_args()
+
+    if args.list_exemptions:
+        if not EXEMPTIONS:
+            print("no exemptions")
+            return 0
+        for exemption in EXEMPTIONS:
+            print(f"{exemption['path']}:{exemption['line']}  {exemption['reason']}")
+            print(f"    must still contain: {exemption['snippet']}")
+        return 0
 
     files = tracked_files()
     if not files:
@@ -101,7 +194,7 @@ def main() -> int:
 
     problems = check_paths(files) + check_contents(files)
     if not problems:
-        print(f"ok: {len(files)} tracked files, no data files, .env files or credentials")
+        print(f"ok: {len(files)} tracked files, no data files, no credentials, no association figures")
         return 0
 
     print("refusing to publish these files:", file=sys.stderr)

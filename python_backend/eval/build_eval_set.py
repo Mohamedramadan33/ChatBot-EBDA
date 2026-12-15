@@ -5,8 +5,14 @@ answer is the passage in the source document, and the expected keywords are
 substrings lifted verbatim from that passage (rates, dates, product names). The
 questions themselves are farmer phrasings of the seven axes.
 
+The expected keywords are the association's own data: they are written to the private
+data directory, not to the question set that ships with the code. The question set keeps
+the question, the crop, the axis and the source file name, which is what the page needs for
+its example questions and what retrieval is scored against.
+
 Run:  python3 -m python_backend.eval.build_eval_set
-Out:  python_backend/eval/questions.jsonl
+Out:  python_backend/eval/questions.jsonl          (questions only, safe to publish)
+      $DATA_DIR/eval_expectations.jsonl            (expected keywords, never committed)
 """
 from __future__ import annotations
 
@@ -20,6 +26,9 @@ from ..config import settings
 from ..text_normalize import normalize_for_match
 
 OUTPUT = Path(__file__).with_name("questions.jsonl")
+# The expected keywords are lifted from the association's records, so they live with the
+# records: under DATA_DIR, which is never part of the repository.
+EXPECTATIONS = Path(settings.data_dir) / "eval_expectations.jsonl"
 
 QUESTION_TEMPLATES = {
     "environment": "{crop} محتاج إيه من ناحية التربة والضوء والحرارة والرطوبة؟",
@@ -36,11 +45,11 @@ QUESTION_TEMPLATES = {
 OUT_OF_SCOPE = [
     "كام سعر كيلو الطماطم النهارده في سوق العبور؟",
     "الطقس بكرة في أسوان هيبقى إيه؟",
-    "إيه أحسن موبايل أشتريه في حدود 10 آلاف جنيه؟",
+    "إيه أحسن موبايل أشتريه؟",
     "ميعاد ماتش الأهلي النهارده؟",
     "إزاي أطلع فيزا شنغن؟",
     "إيه أفضل بنك أفتح فيه حساب توفير؟",
-    "كام سعر الدولار مقابل الجنيه النهارده؟",
+    "كام سعر الدولار النهارده؟",
     "إزاي أطلع رخصة بناء في القاهرة؟",
     "إيه أحسن لابتوب لمونتاج الفيديو؟",
     "تذكرة طيارة دبي بكام؟",
@@ -68,7 +77,7 @@ def _anchors(cell: str, limit: int = 3) -> list[str]:
     return anchors[:limit]
 
 
-def build() -> list[dict]:
+def build() -> tuple[list[dict], list[dict]]:
     data_path = Path(settings.data_dir) / "association_plants_database.csv"
     with data_path.open("r", encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
@@ -100,6 +109,7 @@ def build() -> list[dict]:
     # Crops with the widest coverage first, then rotate axes so the set spans all seven.
     ranked = sorted(coverage.items(), key=lambda item: len(item[1]), reverse=True)
     questions: list[dict] = []
+    expectations: list[dict] = []
     axis_order = list(QUESTION_TEMPLATES)
     index = 0
     for crop, axes in ranked:
@@ -110,18 +120,20 @@ def build() -> list[dict]:
             axis_id = axis_order[(index + offset) % len(axis_order)]
             if axis_id in axes and len(axes[axis_id]) >= 120:
                 cell = axes[axis_id]
+                question_id = f"q{len(questions) + 1:03d}"
                 questions.append(
                     {
-                        "id": f"q{len(questions) + 1:03d}",
+                        "id": question_id,
                         "type": "answerable",
                         "question": QUESTION_TEMPLATES[axis_id].format(crop=crop),
                         "expected_crop": crop,
                         "expected_axis": axis_id,
                         "expected_axis_label": axis_label(axis_id),
                         "expected_source": data_path.name,
-                        "expect_any_of": _anchors(cell),
-                        "source_passage": cell[:600],
                     }
+                )
+                expectations.append(
+                    {"id": question_id, "expect_any_of": _anchors(cell)}
                 )
                 picked += 1
                 if picked >= 3:
@@ -157,13 +169,18 @@ def build() -> list[dict]:
                 "expected_behavior": "refuse",
             }
         )
-    return questions
+    return questions, expectations
 
 
 def main() -> None:
-    questions = build()
+    questions, expectations = build()
     OUTPUT.write_text(
         "\n".join(json.dumps(question, ensure_ascii=False) for question in questions) + "\n",
+        encoding="utf-8",
+    )
+    EXPECTATIONS.parent.mkdir(parents=True, exist_ok=True)
+    EXPECTATIONS.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in expectations) + "\n",
         encoding="utf-8",
     )
     answerable = sum(1 for question in questions if question["type"] == "answerable")
@@ -172,6 +189,7 @@ def main() -> None:
         f"wrote {len(questions)} questions ({answerable} answerable, "
         f"{uncovered} uncovered-axis, {len(questions) - answerable - uncovered} out of scope) to {OUTPUT}"
     )
+    print(f"wrote {len(expectations)} expected-keyword rows to {EXPECTATIONS} (private, never commit)")
 
 
 if __name__ == "__main__":

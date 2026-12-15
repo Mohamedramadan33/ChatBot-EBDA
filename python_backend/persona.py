@@ -1,7 +1,7 @@
 """Expert Agricultural & Business Analytics Advisor Persona (Arabic, Direct, Grounded, 100% Organic)."""
 import re
 from typing import Any
-from .i18n import ANSWER_INSTRUCTION, LANGUAGE_NAME, add_demo_label
+from .i18n import ANSWER_INSTRUCTION, LANGUAGE_NAME, add_demo_label, detect_language
 
 
 # The public demo runs on synthetic files. Without this line the model calls them the
@@ -100,14 +100,18 @@ def _format_core(
     raw_text: str,
     channel: str = "widget",
     has_interactive_choices: bool = False,
+    language: str = "ar",
 ) -> str:
+    from .i18n import t
     trimmed = (raw_text or "").strip()
     if not trimmed or trimmed == "تفضل بكتابة سؤالك":
         return trimmed
 
     if channel == "whatsapp":
         wa = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1: \2", trimmed)
-        wa = re.sub(r"\s*\([A-Za-z][A-Za-z0-9\s/&.,-]{2,34}\)", "", wa)
+        # An English gloss after an Arabic word goes; a name or an acronym stays
+        # ("(BMZ)", "(bbw gGmbH)"), which is what the farmer needs to recognise.
+        wa = _drop_english_glosses(wa)
         wa = re.sub(r"^[ \t]*#{1,6}[ \t]+(.+)$", r"*\1*", wa, flags=re.MULTILINE)
         wa = re.sub(r"^[ \t]*[-*][ \t]+", "• ", wa, flags=re.MULTILINE)
         wa = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", wa)
@@ -122,7 +126,7 @@ def _format_core(
             if wa.count("*") % 2 == 1:
                 wa += "*"
             if has_interactive_choices:
-                wa += "\n\n_للمزيد من التفاصيل اختر من القائمة بالأسفل._"
+                wa += f"\n\n_{t('list_more', language)}_"
         return wa
 
     if channel == "messenger":
@@ -138,10 +142,27 @@ def _format_core(
         if len(fb) > 1920:
             head = fb[:1840]
             cut_idx = head.rfind("\n")
-            fb = (head[:cut_idx] if cut_idx > 200 else head).strip() + "\n\nاختر من الأزرار بالأسفل للمتابعة."
+            fb = (head[:cut_idx] if cut_idx > 200 else head).strip() + f"\n\n{t('buttons_more', language)}"
         return fb
 
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
+
+
+_ENGLISH_GLOSS = re.compile(r"(?<=[\u0600-\u06FF])\s*\(([A-Za-z][A-Za-z0-9\s/&.,-]{2,34})\)")
+# Names and acronyms are content, not glosses: "(BMZ)", "(bbw gGmbH)", "(SI/EoL)".
+_KEEP_IN_PARENS = re.compile(r"\b[A-Z]{2,}\b|gGmbH|EoL|DEMETER|Demeter")
+
+
+def _drop_english_glosses(text: str) -> str:
+    """Remove an English gloss after an Arabic word ("الزراعة الحيوية (Biodynamic)") in an
+    Arabic message. English or German replies, and names in parentheses, are left alone."""
+    arabic = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if arabic <= latin:
+        return text
+    return _ENGLISH_GLOSS.sub(
+        lambda match: match.group(0) if _KEEP_IN_PARENS.search(match.group(1)) else "", text
+    )
 
 
 def format_message_for_channel(
@@ -155,7 +176,12 @@ def format_message_for_channel(
     The label's language comes from the text itself when the caller does not say, so a
     German answer gets the German label without every call site having to pass it.
     """
-    formatted = _format_core(raw_text, channel=channel, has_interactive_choices=has_interactive_choices)
+    formatted = _format_core(
+        raw_text,
+        channel=channel,
+        has_interactive_choices=has_interactive_choices,
+        language=language or detect_language(raw_text),
+    )
     return add_demo_label(formatted, language=language)
 
 

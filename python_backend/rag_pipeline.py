@@ -27,7 +27,21 @@ except ImportError:  # pragma: no cover - depends on what is installed
     chromadb = None  # type: ignore[assignment]
     Documents = Embeddings = object  # type: ignore[misc,assignment]
 
-    class EmbeddingFunction:  # type: ignore[no-redef]
+    # The video catalogue files videos under a subject, not a crop: "الري", "التربة",
+# "المكافحة الحيوية". Those names must never be treated as a crop, or a question about
+# irrigation would be scoped to a crop called الري and retrieve nothing.
+NON_CROP_TOPICS = frozenset(
+    {
+        "ري", "الري", "تربة", "التربة", "مكافحة", "المكافحة", "مكافحة حيوية",
+        "المكافحة الحيوية",
+        "مكافحة الحيوية", "تسميد", "التسميد", "حصاد", "الحصاد", "بذور", "البذور",
+        "شتلات", "الشتلات", "بيئة", "البيئة", "زراعة", "الزراعة", "عام", "العام",
+        "أسئلة شائعة", "الأسئلة الشائعة", "خدمات", "الخدمات", "تعليم", "التعليم",
+    }
+)
+
+
+class EmbeddingFunction:  # type: ignore[no-redef]
         """Stand-in so the embedding class below can still be defined without ChromaDB."""
 
         def __class_getitem__(cls, _item):
@@ -82,6 +96,13 @@ AXIS_INTENT_BONUS = 0.02
 CROP_INTENT_BONUS = 0.05
 
 # Chroma metadata accepts only str/int/float/bool values.
+def _text_fingerprint(text: str) -> str:
+    """A short, stable fingerprint of a chunk's text, for the incremental vector index."""
+    import hashlib
+
+    return hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:16]
+
+
 def _sanitize_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     clean: dict[str, Any] = {}
     for key, value in metadata.items():
@@ -383,10 +404,43 @@ class AgronomyRAGPipeline:
                 pass
 
     def _rebuild_vectors(self, chunks: Iterable[Chunk]) -> None:
-        if not self.vector_enabled:
+        """Bring the vector index in line with the chunks, embedding only what changed.
+
+        A restart used to re-embed the whole corpus: every chunk, every time, which is slow
+        and costs money on a paid key. The index keeps a fingerprint of each chunk's text,
+        so an unchanged file embeds nothing and a changed paragraph embeds one chunk.
+        """
+        if not self.vector_enabled or self.collection is None:
             return
-        self.reset_vectors()
-        self._upsert_vectors(chunks)
+        items = list(chunks)
+        existing: dict[str, str] = {}
+        try:
+            for offset in range(0, max(self.collection.count(), 1), 500):
+                page = self.collection.get(include=["metadatas"], limit=500, offset=offset)
+                for chunk_id, meta in zip(page.get("ids") or [], page.get("metadatas") or []):
+                    fingerprint = (meta or {}).get("text_fingerprint", "")
+                    if fingerprint:
+                        existing[chunk_id] = fingerprint
+        except Exception as exc:
+            self.vector_error = f"{type(exc).__name__}: {exc}"
+            self.reset_vectors()
+            self._upsert_vectors(items)
+            return
+
+        stale: list[Chunk] = []
+        keep: set[str] = set()
+        for chunk in items:
+            keep.add(chunk.id)
+            if existing.get(chunk.id) != _text_fingerprint(chunk.text):
+                stale.append(chunk)
+        removed = [chunk_id for chunk_id in existing if chunk_id not in keep]
+        if removed:
+            try:
+                self.collection.delete(ids=removed)
+            except Exception as exc:
+                self.vector_error = f"{type(exc).__name__}: {exc}"
+        if stale:
+            self._upsert_vectors(stale)
 
     def _upsert_vectors(self, chunks: Iterable[Chunk]) -> None:
         if not self.vector_enabled or self.collection is None:
@@ -398,7 +452,10 @@ class AgronomyRAGPipeline:
             self.collection.upsert(
                 ids=[chunk.id for chunk in items],
                 documents=[chunk.text for chunk in items],
-                metadatas=[_sanitize_metadata(chunk.metadata) for chunk in items],
+                metadatas=[
+                    {**_sanitize_metadata(chunk.metadata), "text_fingerprint": _text_fingerprint(chunk.text)}
+                    for chunk in items
+                ],
             )
         except Exception as exc:
             self.vector_error = f"{type(exc).__name__}: {exc}"

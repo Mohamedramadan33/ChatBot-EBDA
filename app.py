@@ -42,6 +42,8 @@ except ImportError:  # a plain CPU container, where the check does not exist
     pass
 
 from python_backend.answers import busy_reply, youtube_cards
+from python_backend import durable
+from python_backend.suggestions import build_suggestions
 from python_backend.corpus_sync import sync as sync_corpus
 from python_backend.i18n import DEMO_LABEL, label_enabled
 from python_backend.rate_limit import key_for, limiter
@@ -324,6 +326,13 @@ footer[aria-label="Gradio footer navigation"] a{color:#14512f !important;text-de
 .ebda-btn:hover{background:#eef6f1 !important;border-color:#a9cdb8 !important;}
 .ebda-btn[disabled]{opacity:.65 !important;cursor:default !important;}
 @media (max-width:420px){.ebda-btn{font-size:12px !important;padding:5px 11px !important;}}
+.ebda-suggestions{display:flex;flex-direction:column;gap:6px;margin-top:9px;padding-top:8px;
+  border-top:1px dashed #e6eee8;}
+.ebda-sug-title{font-size:12px;color:#4b5b52;font-weight:600;}
+.ebda-sug{font-family:inherit !important;font-size:12.5px !important;text-align:start;
+  background:#f7fbf8 !important;color:#14512f !important;border:1px solid #dce7df !important;
+  border-radius:10px !important;padding:7px 11px !important;cursor:pointer;line-height:1.5 !important;}
+.ebda-sug:hover{background:#eef6f1 !important;border-color:#a9cdb8 !important;}
 
 .progress-text{font-family:inherit !important;color:#14512f !important;font-size:12px !important;}
 .eta-bar{background:linear-gradient(90deg,#1f6f43,#5aa87c) !important;height:3px !important;border-radius:3px !important;}
@@ -369,17 +378,26 @@ def limit_message(reason: str, lang: str) -> str:
 
 
 async def respond(message: str, history: list, session_id: str):
+    """Answer one typed question, showing the question and a working line before the
+    answer exists. A turn can take seconds; without the first yield the page just sits
+    there and the farmer cannot tell a slow answer from a dead one."""
     history = list(history or [])
     text = (message or "").strip()
     if not text:
-        return history, ""
+        yield list(history), ""
+        return
 
     lang = detect_language(text)
     limit_key = key_for("gradio", session_id)
     if not limiter.allow(limit_key):
         history.append({"role": "user", "content": text})
         history.append({"role": "assistant", "content": limit_message("per_minute", lang)})
-        return history, ""
+        yield list(history), ""
+        return
+
+    history.append({"role": "user", "content": text})
+    history.append({"role": "assistant", "content": WORKING_LINE[lang]})
+    yield list(history), ""
 
     try:
         # A model call that never returns used to hold the page open until the Space fell
@@ -395,9 +413,9 @@ async def respond(message: str, history: list, session_id: str):
         )
     except asyncio.TimeoutError:
         print(f"turn timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
-        history.append({"role": "user", "content": text})
-        history.append({"role": "assistant", "content": busy_reply(lang)})
-        return history, ""
+        history[-1] = {"role": "assistant", "content": busy_reply(lang)}
+        yield list(history), ""
+        return
     answer = (turn.get("answer") or "").strip()
 
     # the core appends its demo label in Arabic whatever the answer's language, and the
@@ -417,9 +435,14 @@ async def respond(message: str, history: list, session_id: str):
     answer = youtube_cards(answer)
     log_sources(session_id, text, lang, turn.get("retrieved") or [])
 
-    history.append({"role": "user", "content": text})
-    history.append({"role": "assistant", "content": answer + actions_html(text, answer, lang)})
-    return history, ""
+    suggestions = build_suggestions(
+        turn.get("retrieved") or [], language=lang, rag=rag_pipeline, limit=3
+    )
+    history[-1] = {
+        "role": "assistant",
+        "content": answer + actions_html(text, answer, lang) + suggestions_html(suggestions, lang),
+    }
+    yield list(history), ""
 
 
 def switch_language(choice: str):
@@ -538,12 +561,22 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
     if len(written) > 1:
         parts = []
         for index, item in enumerate(written, start=1):
-            sub = await run_advisor_turn(
-                session_id=f"{session_id}-q{index}",
-                user_message=item,
-                channel="web",
-                external_user_id=session_id,
-            )
+            # One question on a photographed sheet must not hold the whole sheet: a slow
+            # sub-question is skipped and the rest still answer.
+            try:
+                sub = await asyncio.wait_for(
+                    run_advisor_turn(
+                        session_id=f"{session_id}-q{index}",
+                        user_message=item,
+                        channel="web",
+                        external_user_id=session_id,
+                    ),
+                    timeout=TURN_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                print(f"sheet question {index} timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
+                parts.append(f"**{item}**\n{busy_reply(detect_language(item))}")
+                continue
             body = (sub.get("answer") or "").strip()
             for label in DEMO_LABEL.values():
                 body = body.replace(label, "").strip()
@@ -553,21 +586,34 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
         history.append({"role": "assistant", "content": answer})
         return history, None, None
 
-    turn = await run_advisor_turn(
-        session_id=session_id,
-        user_message=question or (written[0] if written else ""),
-        channel="web",
-        external_user_id=session_id,
-        image_base64=image_b64 or None,
-        image_mime=image_mime,
-    )
+    spoken_text = question or (written[0] if written else "")
+    try:
+        turn = await asyncio.wait_for(
+            run_advisor_turn(
+                session_id=session_id,
+                user_message=spoken_text,
+                channel="web",
+                external_user_id=session_id,
+                image_base64=image_b64 or None,
+                image_mime=image_mime,
+            ),
+            timeout=TURN_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        print(f"media turn timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
+        history.append(
+            {"role": "assistant", "content": busy_reply(detect_language(spoken_text))}
+        )
+        return history, None, None
     answer = (turn.get("answer") or "").strip()
     for label in DEMO_LABEL.values():
         answer = answer.replace(label, "").strip()
     answer = youtube_cards(answer)
-    spoken = question or (written[0] if written else "")
     history.append(
-        {"role": "assistant", "content": answer + actions_html(spoken, answer, detect_language(spoken))}
+        {
+            "role": "assistant",
+            "content": answer + actions_html(spoken_text, answer, detect_language(spoken_text)),
+        }
     )
     return history, None, None
 
@@ -590,6 +636,14 @@ def actions_html(question: str, answer: str, language: str) -> str:
 
 TTS_DIR = Path(tempfile.gettempdir()) / "ebda-tts"
 TURN_TIMEOUT_SECONDS = float(os.environ.get("TURN_TIMEOUT_SECONDS", "45"))
+# How many turns the page works on at once. The free tier allows 15 generation calls a
+# minute and a question costs one or two, so more than a handful at once only queues.
+CHAT_CONCURRENCY = int(os.environ.get("CHAT_CONCURRENCY", "8"))
+WORKING_LINE = {
+    "ar": "⏳ بدوّر في ملفات الجمعية وبجهّز الرد...",
+    "en": "⏳ Searching the association's files and writing the answer...",
+    "de": "⏳ Ich durchsuche die Dateien des Vereins und schreibe die Antwort...",
+}
 FEEDBACK_PATH = Path(os.environ.get("FEEDBACK_PATH", ".local_store/feedback.jsonl"))
 
 
@@ -611,35 +665,6 @@ async def speak_text(text: str) -> str | None:
     except Exception as exc:  # noqa: BLE001
         print(f"tts file failed: {type(exc).__name__}: {exc}", flush=True)
         return None
-
-
-def _push_feedback(record: dict) -> None:
-    """Keep the rating in the association's own private dataset, so a restart cannot lose it."""
-    token = os.environ.get("HF_WRITE_TOKEN", "").strip()
-    repo = os.environ.get("FEEDBACK_REPO", "mohamed-ramadan11/ebda-feedback").strip()
-    if not token or not repo:
-        return
-    try:
-        from huggingface_hub import HfApi, hf_hub_download
-
-        existing = ""
-        try:
-            local = hf_hub_download(
-                repo_id=repo, repo_type="dataset", filename="feedback.jsonl", token=token
-            )
-            existing = Path(local).read_text(encoding="utf-8")
-        except Exception:
-            existing = ""
-        body = existing + json.dumps(record, ensure_ascii=False) + "\n"
-        HfApi(token=token).upload_file(
-            path_or_fileobj=body.encode("utf-8"),
-            path_in_repo="feedback.jsonl",
-            repo_id=repo,
-            repo_type="dataset",
-            commit_message="A farmer marked an answer as wrong",
-        )
-    except Exception as exc:  # noqa: BLE001 - the local file still holds the record
-        print(f"feedback push failed: {type(exc).__name__}: {exc}", flush=True)
 
 
 def flag_answer(question: str, answer: str, language: str) -> str:
@@ -669,15 +694,21 @@ def flag_answer(question: str, answer: str, language: str) -> str:
         with FEEDBACK_PATH.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         print("feedback " + json.dumps(record, ensure_ascii=False), flush=True)
-    except Exception as exc:  # noqa: BLE001
-        print(f"feedback write failed: {type(exc).__name__}: {exc}", flush=True)
+    except Exception as exc:  # noqa: BLE001 - the durable sinks below are what count
+        print(f"feedback local write failed: {type(exc).__name__}: {exc}", flush=True)
+    # Waited on, not handed to a thread: the farmer is told the rating was taken only when
+    # a durable sink actually took it.
+    if not durable.save("feedback", record):
         return TEXT[lang]["bad_failed"]
-    threading.Thread(target=_push_feedback, args=(record,), daemon=True).start()
     return TEXT[lang]["bad_done"]
 
 
 def tts_diag() -> str:
-    """Which speech models this key can reach, and what the no-answer reply holds."""
+    """Which speech models this key can reach, and what the no-answer reply holds.
+
+    Internal on purpose: a developer calls this from a shell. Nothing in the running app
+    calls it, and it is not an endpoint on a public page.
+    """
     from python_backend.main import _available_crops, _crop_subjects
 
     names = tts_catalogue()
@@ -794,6 +825,21 @@ JS = """
         bad.addEventListener("click", (event) => { event.preventDefault(); window.ebdaFlag(bad); });
       }
     });
+    document.querySelectorAll(".ebda-sug").forEach((sug) => {
+      if (sug.dataset.wired) return;
+      sug.dataset.wired = "1";
+      // A suggestion is the next question: it goes into the box and is sent.
+      sug.addEventListener("click", (event) => {
+        event.preventDefault();
+        const box = document.querySelector("#ask textarea");
+        const send = document.querySelector("#sendbtn");
+        if (!box || !send) return;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+        setter.call(box, sug.textContent || "");
+        box.dispatchEvent(new Event("input", {bubbles: true}));
+        send.click();
+      });
+    });
   };
 
   new MutationObserver(wire).observe(document.body, {childList: true, subtree: true});
@@ -802,6 +848,59 @@ JS = """
   return [];
 }
 """
+
+
+SUGGESTION_TITLE = {
+    "ar": "تحب تسأل كمان؟",
+    "en": "Ask next",
+    "de": "Als Nächstes fragen",
+}
+
+
+def suggestions_html(questions: list[str], language: str) -> str:
+    """Up to three next questions, under the two buttons and never above them.
+
+    The two buttons belong to the answer above them; the suggestions open the next step, so
+    they sit underneath. More than three would fill a phone screen.
+    """
+    picked = [question for question in (questions or []) if question][:3]
+    if not picked:
+        return ""
+    title = SUGGESTION_TITLE.get(language, SUGGESTION_TITLE["ar"])
+    buttons = "".join(
+        f'<button class="ebda-sug" type="button">{html.escape(question)}</button>'
+        for question in picked
+    )
+    return (
+        f'\n\n<div class="ebda-suggestions"><div class="ebda-sug-title">{html.escape(title)}</div>'
+        f"{buttons}</div>"
+    )
+
+
+def starter_questions(limit: int = 3) -> list[str]:
+    """The page's example questions, taken from the evaluation set and only the ones the
+    files can actually answer: an example that fails is worse than no example."""
+    try:
+        path = ROOT / "python_backend" / "eval" / "questions.jsonl"
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        crops = {str(chunk.get("crop") or "").strip() for chunk in rag_pipeline.chunks}
+        picked: list[str] = []
+        for row in rows:
+            if row.get("type") != "answerable":
+                continue
+            question = str(row.get("question") or "").strip()
+            if not question or question in picked:
+                continue
+            if str(row.get("expected_crop") or "").strip() in crops:
+                picked.append(question)
+            if len(picked) == limit:
+                break
+        if picked:
+            return picked
+    except Exception as exc:  # noqa: BLE001 - the page must still open without examples
+        print(f"starter questions failed: {type(exc).__name__}: {exc}", flush=True)
+    return [question for _language, question in STARTERS]
+
 
 with gr.Blocks(
     title="Organic farming advisor",
@@ -884,13 +983,12 @@ with gr.Blocks(
         fb_language = gr.Textbox()
         fb_status = gr.Textbox()
         fb_fire = gr.Button("flag")
-        diag_out = gr.Textbox()
-        diag_fire = gr.Button("diag")
 
+    starter_labels = starter_questions()
     with gr.Row():
         starters = [
             gr.Button(label, size="sm", variant="secondary", elem_classes=["starter"])
-            for _, label in STARTERS
+            for label in starter_labels
         ]
 
     language.change(switch_language, inputs=[language], outputs=[direction, textbox, note, send])
@@ -907,10 +1005,11 @@ with gr.Blocks(
 
     tts_fire.click(speak_text, inputs=[tts_text], outputs=[tts_out], api_name="speak")
     fb_fire.click(flag_answer, inputs=[fb_question, fb_answer, fb_language], outputs=[fb_status], api_name="flag_bad")
-    diag_fire.click(tts_diag, inputs=None, outputs=[diag_out], api_name="tts_diag")
 
-    for button, (_, text) in zip(starters, STARTERS):
+    for button, text in zip(starters, starter_labels):
         button.click(lambda t=text: t, outputs=textbox).then(respond, inputs=inputs, outputs=outputs)
+
+demo.queue(default_concurrency_limit=CHAT_CONCURRENCY)
 
 if __name__ == "__main__":
     demo.launch(css=CSS, js=JS, head='<meta name="color-scheme" content="light">')

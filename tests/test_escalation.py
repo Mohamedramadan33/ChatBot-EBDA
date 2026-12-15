@@ -132,7 +132,11 @@ def test_the_prompt_asks_for_the_marker_and_names_the_ceiling():
 
     assert handoff.ESCALATION_MARKER in ADVISOR_SYSTEM_INSTRUCTION
     assert "مهندس" in ADVISOR_SYSTEM_INSTRUCTION
-    assert "ممنوع ترفض" in ADVISOR_SYSTEM_INSTRUCTION
+    # The old rule told the model never to refuse and to answer from general knowledge.
+    # That was replaced on 2026-12-15 by the user's order: an uncovered question says so
+    # plainly instead of guessing. The prompt now carries that rule, not "ممنوع ترفض".
+    assert "ممنوع ترفض" not in ADVISOR_SYSTEM_INSTRUCTION
+    assert "مفيش" in ADVISOR_SYSTEM_INSTRUCTION
 
 
 @pytest.mark.parametrize("language", ["ar", "en", "de"])
