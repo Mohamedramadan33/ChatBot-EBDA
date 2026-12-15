@@ -1050,6 +1050,11 @@ if __name__ == "__main__":
         # The server runs on its own thread so the widget door can be mounted on the app
         # Gradio actually built, and the main thread then keeps the process alive.
         prevent_thread_lock=True,
+        # SSR puts a Node proxy in front of the Python app and the proxy only forwards the
+        # paths it knows: /widget/* never reached the mount (the Space answered it with the
+        # page's own HTML). The page is the same page either way, so the API door wins the
+        # trade. (15 Dec)
+        ssr_mode=False,
     )
     mount_widget_door()
     while True:
