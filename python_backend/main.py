@@ -85,7 +85,7 @@ from .persona import (
     format_message_for_channel,
 )
 from .rag_pipeline import asks_for_video, AgronomyRAGPipeline
-from .scope import in_scope
+from .scope import blocked, in_scope
 from .registration import RegistrationStore
 from .router import asks_about_joining, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
@@ -383,13 +383,47 @@ class VectorQueryRequest(BaseModel):
     top_k: int = 5
 
 
-def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) -> str:
+async def _general_answer(
+    query: str,
+    language: str,
+    image_parts: list[Any],
+) -> str | None:
+    """The general-knowledge answer for a question the association's files do not cover.
+
+    One call, used by every route that needs it, so the two doors into the bot cannot drift
+    apart: the same prompt (it holds the question and the language, nothing about the
+    channel), no earlier turns, and no sampling. A question asked on the page and the same
+    question asked through the API reach the model as the same request and come back the
+    same way. (15 Dec)
+
+    None means the answer cannot be given safely: empty, or carrying a figure the files do
+    not hold. The farmer's rule is that a figure comes from the association's files or not
+    at all, so that case goes to a person, not to the farmer.
+    """
+    prompt = build_general_answer_prompt(query, language)
+    answer = await asyncio.to_thread(_generate_answer, prompt, [], image_parts, True)
+    if not answer:
+        return None
+    if strip_unsourced_numbers(answer, [], language=language).strip() != answer.strip():
+        return None
+    return answer
+
+
+def _generate_answer(
+    prompt: str,
+    history: list[Any],
+    image_parts: list[Any],
+    deterministic: bool = False,
+) -> str:
     """Call Gemini. Any failure falls back to the extractive answer, and the reason is
     kept in GENERATION_ERROR so the failure is visible rather than papered over.
 
     Two limits keep one slow model from holding a turn: each call carries its own
     http timeout, and the whole loop stops once the turn's generation budget is spent.
     This is a blocking function; callers on the event loop run it in a worker thread.
+
+    `deterministic` is for the general-knowledge answer: the same question has to come
+    back the same way from every door, and a sampled answer does not (15 Dec).
     """
     global GENERATION_ERROR
     if genai_client is None:
@@ -420,6 +454,7 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
+                    temperature=0.0 if deterministic else None,
                     http_options=types.HttpOptions(timeout=timeout_ms),
                 ),
             )
@@ -1068,9 +1103,23 @@ async def run_advisor_turn(
         except Exception:
             logger.warning("Could not decode the attached image; continuing without it.")
 
-    if not in_scope(text) and not has_image:
-        # Outside farming, organic farming and the association: a person answers this, not
-        # the model. Decided first, so a price or a video request cannot intercept it.
+    # The order is the same for every door into the bot. The page, the widget API and the
+    # messaging channels all run this turn, so a question takes one route whatever it
+    # arrived on: (1) the absolute blocklist, (2) the farming scope, (3) the association's
+    # files, (4) general knowledge when the files do not cover the question, (5) a person
+    # when the general answer cannot be given safely. Nothing stops at step 3 that step 4
+    # is meant to pick up. (15 Dec)
+    blocked_question = blocked(text) and not has_image
+    out_of_scope = (not in_scope(text)) and not has_image
+    # The files cover the question when the pages retrieved are about what was asked:
+    # nothing retrieved, or a named crop none of the pages mention, is a question they do
+    # not cover, and it takes the general-knowledge step instead of a neighbour's text.
+    files_cover = has_image or (bool(retrieved) and not missing_crop)
+
+    if blocked_question or out_of_scope:
+        # Outside farming, organic farming and the association, or an absolute stop (drugs,
+        # weapons, poisons, harm): a person answers this, not the model. Decided first, so a
+        # price or a video request cannot intercept it.
         no_answer = True
     elif _is_price_question(text) and not has_image:
         # A price question gets the price answer, whatever the retrieval found: a
@@ -1082,31 +1131,19 @@ async def run_advisor_turn(
             language=language,
             grounded=False,
         )
-    elif missing_crop or (not retrieved and not has_image):
+    elif not files_cover:
         # Nothing in the files answers this. Inside the farming scope the model answers from
-        # general knowledge, marked as such; a question with nothing farming in it, or an
-        # answer carrying a figure the files do not hold, goes to a person instead.
-        general = ""
-        # A crop the retrieved pages do not mention is a farming question the files do not
-        # hold: it takes the same general-knowledge path, never the neighbouring crop's text.
-        if in_scope(text):
-            general = await asyncio.to_thread(
-                _generate_answer,
-                build_general_answer_prompt(query, language, channel),
-                history,
-                image_parts,
-            )
-        if general and strip_unsourced_numbers(general, [], language=language).strip() == general.strip():
+        # general knowledge, marked as such; an answer carrying a figure the files do not
+        # hold goes to a person instead.
+        general = await _general_answer(query, language, image_parts)
+        if general is not None:
             # The marker is added after formatting: the answer cleaner treats a line about
             # "the files" as talk about our own bookkeeping and drops it.
             raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
             escalated = "[[NEEDS_ENGINEER]]" in general
             general_used = True
-            no_answer = False
         else:
             no_answer = True
-        if not no_answer:
-            raw_answer = raw_answer or ""
     elif axis_gap:
         raw_answer = axis_gap_answer(
             asked_axes, language, crop_hint or ", ".join(rag_pipeline.detect_crops(text) or [])
@@ -1115,18 +1152,16 @@ async def run_advisor_turn(
         raw_answer = await asyncio.to_thread(_generate_answer, prompt, history, image_parts)
 
     if raw_answer and not no_answer and not general_used and hedges_coverage(raw_answer):
-        # The files answered nothing and the model said so itself. The farming scope says
-        # answer it, so ask again for general knowledge, with the same no-figure guard.
-        general = await asyncio.to_thread(
-            _generate_answer,
-            build_general_answer_prompt(query, language, channel),
-            history,
-            image_parts,
-        )
-        if general and strip_unsourced_numbers(general, [], language=language).strip() == general.strip():
+        # The files answered nothing and the model said so itself: the same general step,
+        # and the same rule when it cannot be given safely. Keeping the hedged files answer
+        # here would answer one door differently from the other.
+        general = await _general_answer(query, language, image_parts)
+        if general is not None:
             raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
             escalated = "[[NEEDS_ENGINEER]]" in general
             general_used = True
+        else:
+            no_answer = True
 
     if no_answer:
         named = rag_pipeline.detect_crops(search_text or text) or []
