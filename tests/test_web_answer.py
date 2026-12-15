@@ -36,13 +36,15 @@ def test_the_question_and_a_working_line_are_shown_before_the_answer(monkeypatch
     assert len(second[0]) == 2
 
 
-def test_the_feedback_sheet_is_off_without_its_variables(monkeypatch):
+def test_a_rating_is_announced_only_after_a_durable_write(monkeypatch):
     record = {"time": "2026-12-15T08:00:00+00:00", "language": "ar", "question": "سؤال"}
 
     monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_JSON", raising=False)
     monkeypatch.delenv("FEEDBACK_SHEET_ID", raising=False)
-    assert web._push_feedback_sheet(record) is False
+    monkeypatch.delenv("HF_WRITE_TOKEN", raising=False)
+    # Nothing configured: there is nowhere durable to put the rating, so it says so.
+    assert web.durable.save("feedback", record) is False
+    assert web.flag_answer("سؤال", "رد", "ar") == web.TEXT["ar"]["bad_failed"]
 
-    # Half configured is still off: with no sheet id there is nowhere to write the row.
-    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", '{"type": "service_account"}')
-    assert web._push_feedback_sheet(record) is False
+    monkeypatch.setattr(web.durable, "save", lambda kind, rec: True)
+    assert web.flag_answer("سؤال", "رد", "ar") == web.TEXT["ar"]["bad_done"]

@@ -42,6 +42,7 @@ except ImportError:  # a plain CPU container, where the check does not exist
     pass
 
 from python_backend.answers import busy_reply, youtube_cards
+from python_backend import durable
 from python_backend.suggestions import build_suggestions
 from python_backend.corpus_sync import sync as sync_corpus
 from python_backend.i18n import DEMO_LABEL, label_enabled
@@ -666,76 +667,6 @@ async def speak_text(text: str) -> str | None:
         return None
 
 
-def _push_feedback(record: dict) -> None:
-    """Keep the rating in the association's own private dataset, so a restart cannot lose it."""
-    token = os.environ.get("HF_WRITE_TOKEN", "").strip()
-    repo = os.environ.get("FEEDBACK_REPO", "mohamed-ramadan11/ebda-feedback").strip()
-    if not token or not repo:
-        return
-    try:
-        from huggingface_hub import HfApi, hf_hub_download
-
-        existing = ""
-        try:
-            local = hf_hub_download(
-                repo_id=repo, repo_type="dataset", filename="feedback.jsonl", token=token
-            )
-            existing = Path(local).read_text(encoding="utf-8")
-        except Exception:
-            existing = ""
-        body = existing + json.dumps(record, ensure_ascii=False) + "\n"
-        HfApi(token=token).upload_file(
-            path_or_fileobj=body.encode("utf-8"),
-            path_in_repo="feedback.jsonl",
-            repo_id=repo,
-            repo_type="dataset",
-            commit_message="A farmer marked an answer as wrong",
-        )
-    except Exception as exc:  # noqa: BLE001 - the local file still holds the record
-        print(f"feedback push failed: {type(exc).__name__}: {exc}", flush=True)
-
-
-def _push_feedback_sheet(record: dict) -> bool:
-    """Append one rating to the association's own Google Sheet.
-
-    Off unless the deployment holds the service-account JSON and the sheet id: a missing
-    variable means the sheet is not set up here, and the private dataset still keeps the
-    record. Returns whether the row was written.
-    """
-    credentials = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    sheet_id = os.environ.get("FEEDBACK_SHEET_ID", "").strip()
-    if not credentials or not sheet_id:
-        return False
-    tab = os.environ.get("FEEDBACK_SHEET_TAB", "feedback").strip() or "feedback"
-    try:
-        import gspread
-        from google.oauth2.service_account import Credentials
-
-        # The variable holds the JSON itself, or a path to it when a Space cannot paste it.
-        if credentials.lstrip().startswith("{"):
-            info = json.loads(credentials)
-        else:
-            info = json.loads(Path(credentials).read_text(encoding="utf-8"))
-        creds = Credentials.from_service_account_info(
-            info, scopes=["https://www.googleapis.com/auth/spreadsheets"]
-        )
-        sheet = gspread.authorize(creds).open_by_key(sheet_id).worksheet(tab)
-        sheet.append_row(
-            [
-                record.get("time", ""),
-                record.get("language", ""),
-                record.get("crop", ""),
-                record.get("question", ""),
-                record.get("answer", ""),
-            ],
-            value_input_option="RAW",
-        )
-        return True
-    except Exception as exc:  # noqa: BLE001 - the private dataset still holds the record
-        print(f"feedback sheet push failed: {type(exc).__name__}: {exc}", flush=True)
-        return False
-
-
 def flag_answer(question: str, answer: str, language: str) -> str:
     """A farmer said this answer is wrong. Record what was asked and what was answered.
 
@@ -763,11 +694,12 @@ def flag_answer(question: str, answer: str, language: str) -> str:
         with FEEDBACK_PATH.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         print("feedback " + json.dumps(record, ensure_ascii=False), flush=True)
-    except Exception as exc:  # noqa: BLE001
-        print(f"feedback write failed: {type(exc).__name__}: {exc}", flush=True)
+    except Exception as exc:  # noqa: BLE001 - the durable sinks below are what count
+        print(f"feedback local write failed: {type(exc).__name__}: {exc}", flush=True)
+    # Waited on, not handed to a thread: the farmer is told the rating was taken only when
+    # a durable sink actually took it.
+    if not durable.save("feedback", record):
         return TEXT[lang]["bad_failed"]
-    threading.Thread(target=_push_feedback, args=(record,), daemon=True).start()
-    threading.Thread(target=_push_feedback_sheet, args=(record,), daemon=True).start()
     return TEXT[lang]["bad_done"]
 
 

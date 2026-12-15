@@ -54,8 +54,10 @@ PRIVATE_CONTENT_PATTERNS = (
     (re.compile(r"صخر فوسفات"), "an input product (صخر فوسفات)"),
 )
 
-# This file names the markers it looks for, so it cannot be scanned for them.
+# This file names the markers it looks for, so it cannot be scanned for them, and neither
+# can its own test: a test that proves the guard catches "ج.م" has to write "ج.م".
 SELF = Path(__file__).name
+SELF_TESTS = {"test_no_private_data.py"}
 
 # Code that has to write one of the markers because that is its job: a detector that
 # recognises a price question, or a unit the app computes itself. An exemption names the
@@ -151,7 +153,7 @@ def check_contents(files: list[str]) -> list[str]:
         for pattern, label in SECRET_PATTERNS:
             if pattern.search(text):
                 problems.append(f"{path}: looks like a {label}")
-        if candidate.name == SELF:
+        if candidate.name == SELF or candidate.name in SELF_TESTS:
             continue
         for pattern, label in PRIVATE_CONTENT_PATTERNS:
             hits = 0

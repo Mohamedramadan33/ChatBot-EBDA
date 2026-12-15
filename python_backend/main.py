@@ -19,7 +19,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from .admin_dashboard import aggregate, render_csv, render_dashboard
-from . import demo_data, organic_guard
+from . import demo_data, durable, organic_guard
 from .axis_intent import detect_axes
 from .answers import (
     axis_gap_answer,
@@ -796,6 +796,21 @@ def _definition_clarification(text: str, language: str) -> dict[str, Any] | None
     return {"crop": crop, "answer": answer}
 
 
+def _finish_registration(step_result: dict[str, Any], language: str) -> dict[str, Any]:
+    """A completed registration, saved where it survives a restart before it is announced.
+
+    The row in SQLite is a working copy: the Space's disk is wiped on restart, so the farmer
+    hears "saved" only after the sheet or the dataset has the record. When neither took it,
+    the reply says so and asks them to try again, instead of claiming a save that is gone.
+    """
+    record = step_result.get("registration")
+    if not record:
+        return step_result
+    if durable.save("registration", record):
+        return step_result
+    return {**step_result, "reply": t("reg_not_saved", language)}
+
+
 async def run_advisor_turn(
     session_id: str,
     user_message: str,
@@ -837,6 +852,7 @@ async def run_advisor_turn(
     # 1. An open registration draft continues until it is finished or cancelled.
     if in_registration:
         step_result = registrations.step(session_id, text, language=language)
+        step_result = _finish_registration(step_result, language)
         if step_result.get("done"):
             _registration_language.pop(session_id, None)
         answer = format_message_for_channel(step_result["reply"], channel=channel)

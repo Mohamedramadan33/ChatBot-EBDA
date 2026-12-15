@@ -267,6 +267,13 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "That area does not look right. Write it as a number of feddan.",
         "de": "Diese Fläche scheint nicht zu stimmen. Bitte als Zahl in Feddan.",
     },
+    # Said only when a durable write failed: never "saved" for a record that may be gone
+    # with the next restart.
+    "reg_not_saved": {
+        "ar": "مقدرتش أحفظ التسجيل دلوقتي. جرّب تاني بعد شوية، ولو المشكلة كملت كلم المهندس المختص.",
+        "en": "I could not save your registration just now. Try again in a moment; if it keeps failing, contact the association engineer.",
+        "de": "Ich konnte Ihre Anmeldung gerade nicht speichern. Versuchen Sie es gleich noch einmal; wenn es weiter scheitert, wenden Sie sich an den Ingenieur des Verbands.",
+    },
     "reg_bad_name": {
         "ar": "اكتب الاسم بالكامل.",
         "en": "Please write your full name.",
