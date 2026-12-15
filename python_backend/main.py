@@ -22,6 +22,7 @@ from . import demo_data, organic_guard
 from .axis_intent import detect_axes
 from .answers import (
     axis_gap_answer,
+    no_answer_reply,
     for_speech,
     engineer_closing,
     engineer_phone,
@@ -504,6 +505,42 @@ def _crop_subjects(crop: str, limit: int = 6) -> list[str]:
     return [_CLARIFY_LABEL[axis] for axis in ordered[:limit]]
 
 
+def _available_crops() -> list[str]:
+    """The crops the association's files actually cover, for the no-answer reply.
+
+    A few spreadsheet rows carry a row number where the crop belongs; a crop name has
+    letters, so those are dropped here instead of being offered to the farmer.
+    """
+    try:
+        counts: dict[str, int] = {}
+        for chunk in rag_pipeline.chunks:
+            name = str(chunk.get("crop") or "").strip()
+            if not name or len(name) > 30 or not re.search(r"[\u0621-\u064A]", name):
+                continue
+            counts[name] = counts.get(name, 0) + 1
+        # The crops the files say most about come first: those are the nearest thing to
+        # offer a farmer whose question the files do not answer.
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        return [name for name, _count in ordered][:12]
+    except Exception:
+        return []
+
+
+def _crop_subjects(crop: str) -> list[str]:
+    """The subjects the files hold for one crop."""
+    if not crop:
+        return []
+    try:
+        labels = {
+            str(chunk.get("axis_label") or "").strip()
+            for chunk in rag_pipeline.chunks
+            if str(chunk.get("crop") or "").strip() == crop
+        }
+        return sorted(label for label in labels if label and label != "عام")
+    except Exception:
+        return []
+
+
 def _definition_clarification(text: str, language: str) -> dict[str, Any] | None:
     """A crop definition the files do not hold: name the subjects and ask which one."""
     match = _DEFINITION.match(text or "")
@@ -692,8 +729,12 @@ async def run_advisor_turn(
     # What leaves the machine is the farmer's own question plus the association's chunks.
     # The farm profile and the earlier turns stay here: they are the farmer's data and the
     # answer does not need them, so they are not part of the request to the provider.
-    history: list[Any] = [] if MINIMAL_PROVIDER_PAYLOAD else store.get_genai_history(
-        session_id, max_turns=MAX_HISTORY_TURNS
+    # One previous exchange travels with the question, so "وكمية التقاوي؟" still knows what
+    # was just discussed, and nothing more: no farm profile, no long transcript.
+    history: list[Any] = (
+        store.get_genai_history(session_id, max_turns=1)
+        if MINIMAL_PROVIDER_PAYLOAD
+        else store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
     )
     prompt = build_rag_augmented_prompt(
         user_query=query,
@@ -712,7 +753,18 @@ async def run_advisor_turn(
         except Exception:
             logger.warning("Could not decode the attached image; continuing without it.")
 
-    if axis_gap:
+    if not retrieved and not has_image:
+        # Nothing in the files answers this. Say so in one sentence and show what the files
+        # do hold, instead of circling the question with advice from a neighbouring page.
+        named = rag_pipeline.detect_crops(text) or []
+        named_crop = (named[0] if named else "") or crop_hint
+        raw_answer = no_answer_reply(
+            language=language,
+            crop=named_crop,
+            subjects=_crop_subjects(named_crop),
+            available=_available_crops(),
+        )
+    elif axis_gap:
         raw_answer = axis_gap_answer(
             asked_axes, language, crop_hint or ", ".join(rag_pipeline.detect_crops(text) or [])
         )

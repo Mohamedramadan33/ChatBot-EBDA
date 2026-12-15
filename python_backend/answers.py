@@ -257,6 +257,60 @@ def axis_gap_answer(axes: list[str], language: str = "ar", crop: str = "") -> st
     return engineer_closing(language)
 
 
+# A question the files do not answer gets one plain sentence first, then what the files do
+# hold. The farmer asked something specific; hearing "I do not have that" beats a paragraph
+# that circles the question and answers a neighbouring one.
+NO_ANSWER_LEAD = {
+    "ar": "مفيش عندي معلومة عن ده في ملفات الجمعية.",
+    "en": "I have no information about that in the association's files.",
+    "de": "Dazu habe ich in den Dateien des Verbands keine Angaben.",
+}
+
+NO_ANSWER_TOPICS = {
+    "ar": "اللي عندي بيغطي: {topics}.",
+    "en": "What I do have covers: {topics}.",
+    "de": "Was ich habe, deckt ab: {topics}.",
+}
+
+NO_ANSWER_CROP_GAP = {
+    "ar": "عندي عن {crop}: {topics}. الموضوع اللي سألت عنه مش من ضمنهم.",
+    "en": "For {crop} I have: {topics}. What you asked about is not among them.",
+    "de": "Zu {crop} habe ich: {topics}. Das Gefragte ist nicht dabei.",
+}
+
+NO_ANSWER_AGAIN = {
+    "ar": "لو تحب تسأل بصيغة تانية، ابعتها وأنا أدور تاني.",
+    "en": "If you want to ask it another way, send it and I will look again.",
+    "de": "Wenn du es anders formulieren möchtest, schick es, dann suche ich erneut.",
+}
+
+
+def no_answer_reply(
+    language: str = "ar",
+    crop: str = "",
+    subjects: list[str] | None = None,
+    available: list[str] | None = None,
+) -> str:
+    """The answer when the files hold nothing for this question.
+
+    ``subjects`` is what the files do hold for the crop the question named, so a farmer who
+    asked about onion storage gets the onion subjects that exist. Without a crop, the reply
+    lists the crops the files cover.
+    """
+    lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
+    # One sentence and its list stay in one paragraph: a bare list on its own line reads as
+    # a heading, and a heading about what we hold is not what the farmer asked for.
+    lead = NO_ANSWER_LEAD[lang]
+    listed = [item.strip() for item in (subjects or []) if item and item.strip()]
+    if crop and listed:
+        lead += " " + NO_ANSWER_CROP_GAP[lang].format(crop=crop, topics="، ".join(listed))
+    else:
+        topics = [item.strip() for item in (available or []) if item and item.strip()][:8]
+        if topics:
+            lead += " " + NO_ANSWER_TOPICS[lang].format(topics="، ".join(topics))
+    return lead + "\n\n" + NO_ANSWER_AGAIN[lang]
+
+
 # A reply that hedges its own coverage gets the handoff line underneath it, so a partial
 # answer still ends with a person to call.
 _HEDGES = (

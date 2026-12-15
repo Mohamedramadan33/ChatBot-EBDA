@@ -9,11 +9,16 @@ This Space is private, so the documents are never published.
 """
 from __future__ import annotations
 
+import asyncio
+import datetime
+import html
 import json
 import logging
 import os
 import re
 import sys
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -41,6 +46,7 @@ from python_backend.corpus_sync import sync as sync_corpus
 from python_backend.i18n import DEMO_LABEL, label_enabled
 from python_backend.rate_limit import key_for, limiter
 from python_backend.main import rag_pipeline, run_advisor_turn
+from python_backend.tts import speak_wav, tts_catalogue
 
 # The corpus is not in this repository: it is pulled from the private dataset at startup.
 CORPUS = sync_corpus()
@@ -116,6 +122,11 @@ TEXT = {
         "empty": "اسأل سؤالاً وستجد الإجابة هنا",
         "rate": "استنى شوية 🙏 أنا برد على ناس كتير في نفس الوقت. جرّب تاني بعد دقيقة.",
         "daily": "وصلت لحد الرسايل اليومي بتاعي معاك. جرّب تاني بكرة، أو ابعت سؤال واحد مجمّع.",
+        "listen": "🔊 اسمع",
+        "playing": "⏹ بيتكلم",
+        "bad": "👎 الإجابة غلط",
+        "bad_done": "🙏 اتسجل، شكراً",
+        "bad_failed": "مش عارف أسجلها دلوقتي، جرّب تاني",
     },
     "en": {
         "note": (
@@ -127,6 +138,11 @@ TEXT = {
         "empty": "Ask a question and the answer will appear here",
         "rate": "One moment 🙏 I'm answering several people at once. Try again in a minute.",
         "daily": "You've reached today's message limit with me. Try again tomorrow, or send one combined question.",
+        "listen": "🔊 Listen",
+        "playing": "⏹ Speaking",
+        "bad": "👎 Wrong answer",
+        "bad_done": "🙏 Noted, thank you",
+        "bad_failed": "Could not record that just now, try again",
     },
     "de": {
         "note": (
@@ -138,6 +154,11 @@ TEXT = {
         "empty": "Stell eine Frage, dann erscheint die Antwort hier",
         "rate": "Einen Moment 🙏 Ich antworte gerade mehreren Leuten. Versuch es in einer Minute wieder.",
         "daily": "Du hast das heutige Nachrichtenlimit erreicht. Versuch es morgen wieder oder schick eine gebündelte Frage.",
+        "listen": "🔊 Anhören",
+        "playing": "⏹ Spricht",
+        "bad": "👎 Antwort falsch",
+        "bad_done": "🙏 Notiert, danke",
+        "bad_failed": "Konnte ich gerade nicht speichern, versuch es noch einmal",
     },
 }
 
@@ -281,6 +302,17 @@ footer[aria-label="Gradio footer navigation"] a{color:#14512f !important;text-de
 .gradio-container button, .gradio-container input, .gradio-container textarea{
   font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",system-ui,sans-serif !important;}
 
+/* The two buttons that belong to one answer. */
+.ebda-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:8px;
+  border-top:1px dashed #dce7df;}
+.ebda-btn{font-family:inherit !important;font-size:12.5px !important;font-weight:600 !important;
+  background:#ffffff !important;color:#14512f !important;border:1px solid #cfe3d7 !important;
+  border-radius:999px !important;padding:5px 13px !important;cursor:pointer;
+  line-height:1.5 !important;box-shadow:0 1px 2px rgba(20,60,40,.06) !important;}
+.ebda-btn:hover{background:#eef6f1 !important;border-color:#a9cdb8 !important;}
+.ebda-btn[disabled]{opacity:.65 !important;cursor:default !important;}
+@media (max-width:420px){.ebda-btn{font-size:12px !important;padding:5px 11px !important;}}
+
 .progress-text{font-family:inherit !important;color:#14512f !important;font-size:12px !important;}
 .eta-bar{background:linear-gradient(90deg,#1f6f43,#5aa87c) !important;height:3px !important;border-radius:3px !important;}
 """
@@ -355,7 +387,7 @@ async def respond(message: str, history: list, session_id: str):
     log_sources(session_id, text, lang, turn.get("retrieved") or [])
 
     history.append({"role": "user", "content": text})
-    history.append({"role": "assistant", "content": answer})
+    history.append({"role": "assistant", "content": answer + actions_html(text, answer, lang)})
     return history, ""
 
 
@@ -502,9 +534,242 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
     for label in DEMO_LABEL.values():
         answer = answer.replace(label, "").strip()
     answer = youtube_cards(answer)
-    history.append({"role": "assistant", "content": answer})
+    spoken = question or (written[0] if written else "")
+    history.append(
+        {"role": "assistant", "content": answer + actions_html(spoken, answer, detect_language(spoken))}
+    )
     return history, None, None
 
+
+# What the farmer can do with one answer: hear it, or say it is wrong. Both buttons sit
+# inside the answer itself, so the text they act on travels with them and nothing has to be
+# guessed from the chat history on the server.
+def actions_html(question: str, answer: str, language: str) -> str:
+    labels = TEXT.get(language, TEXT["ar"])
+    return (
+        '\n\n<div class="ebda-actions" data-lang="' + html.escape(language) + '">'
+        '<span class="ebda-q" hidden>' + html.escape(question or "") + "</span>"
+        '<span class="ebda-a" hidden>' + html.escape(answer or "") + "</span>"
+        '<span class="ebda-l" hidden>' + html.escape(language) + "</span>"
+        '<button class="ebda-btn ebda-tts" type="button">' + labels["listen"] + "</button>"
+        '<button class="ebda-btn ebda-bad" type="button">' + labels["bad"] + "</button>"
+        "</div>"
+    )
+
+
+TTS_DIR = Path(tempfile.gettempdir()) / "ebda-tts"
+FEEDBACK_PATH = Path(os.environ.get("FEEDBACK_PATH", ".local_store/feedback.jsonl"))
+
+
+async def speak_text(text: str) -> str | None:
+    """The answer as a WAV the page plays where it stands: no file lands on the phone."""
+    try:
+        wav, used = await asyncio.to_thread(speak_wav, text or "", "ar")
+    except Exception as exc:  # noqa: BLE001 - a failed voice must never break the page
+        print(f"tts failed: {type(exc).__name__}: {exc}", flush=True)
+        return None
+    if not wav:
+        return None
+    try:
+        TTS_DIR.mkdir(parents=True, exist_ok=True)
+        path = TTS_DIR / f"{uuid.uuid4().hex}.wav"
+        path.write_bytes(wav)
+        print(f"tts ready {used} {len(wav)} bytes", flush=True)
+        return str(path)
+    except Exception as exc:  # noqa: BLE001
+        print(f"tts file failed: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
+def _push_feedback(record: dict) -> None:
+    """Keep the rating in the association's own private dataset, so a restart cannot lose it."""
+    token = os.environ.get("HF_WRITE_TOKEN", "").strip()
+    repo = os.environ.get("FEEDBACK_REPO", "mohamed-ramadan11/ebda-feedback").strip()
+    if not token or not repo:
+        return
+    try:
+        from huggingface_hub import HfApi, hf_hub_download
+
+        existing = ""
+        try:
+            local = hf_hub_download(
+                repo_id=repo, repo_type="dataset", filename="feedback.jsonl", token=token
+            )
+            existing = Path(local).read_text(encoding="utf-8")
+        except Exception:
+            existing = ""
+        body = existing + json.dumps(record, ensure_ascii=False) + "\n"
+        HfApi(token=token).upload_file(
+            path_or_fileobj=body.encode("utf-8"),
+            path_in_repo="feedback.jsonl",
+            repo_id=repo,
+            repo_type="dataset",
+            commit_message="A farmer marked an answer as wrong",
+        )
+    except Exception as exc:  # noqa: BLE001 - the local file still holds the record
+        print(f"feedback push failed: {type(exc).__name__}: {exc}", flush=True)
+
+
+def flag_answer(question: str, answer: str, language: str) -> str:
+    """A farmer said this answer is wrong. Record what was asked and what was answered.
+
+    Nothing about the visitor goes in: no session id, no address, no device. The record is
+    the question, the answer, the language, the crop when the question names one, and the
+    time.
+    """
+    lang = (language or "ar").strip().lower()
+    if lang not in TEXT:
+        lang = "ar"
+    record = {
+        "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "language": lang,
+        "crop": "",
+        "question": (question or "").strip()[:2000],
+        "answer": (answer or "").strip()[:8000],
+    }
+    try:
+        crops = rag_pipeline.detect_crops(record["question"]) or []
+        record["crop"] = (crops[0] if crops else "") or ""
+    except Exception:
+        record["crop"] = ""
+    try:
+        FEEDBACK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with FEEDBACK_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        print("feedback " + json.dumps(record, ensure_ascii=False), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"feedback write failed: {type(exc).__name__}: {exc}", flush=True)
+        return TEXT[lang]["bad_failed"]
+    threading.Thread(target=_push_feedback, args=(record,), daemon=True).start()
+    return TEXT[lang]["bad_done"]
+
+
+def tts_diag() -> str:
+    """Which speech models this key can reach, and what the no-answer reply holds."""
+    from python_backend.main import _available_crops, _crop_subjects
+
+    names = tts_catalogue()
+    wav, used = speak_wav("الري بعد الشتل مباشرة ثم رية المحاياة بعد أسبوع.", "ar")
+    try:
+        crops = _available_crops()
+        probe = f"chunks={len(rag_pipeline.chunks)} crops={crops[:10]} onion={_crop_subjects('البصل')[:6]}"
+    except Exception as exc:  # noqa: BLE001
+        probe = f"probe failed: {type(exc).__name__}: {exc}"
+    return (
+        f"models: {names}\nspoken with: {used or 'nothing'} ({len(wav)} bytes)\n{probe}"
+    )
+
+
+JS = """
+() => {
+  const root = document.documentElement;
+  root.classList.remove("dark");
+  root.classList.add("light");
+  root.setAttribute("data-theme", "light");
+  root.style.colorScheme = "light";
+  document.body && (document.body.style.colorScheme = "light");
+
+  // One audio context, created on the first tap: phones only allow sound that starts
+  // inside a tap, so the context is resumed in the click and the buffer is played on it.
+  let ctx = null;
+  const context = () => {
+    if (!ctx) {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return null;
+      ctx = new C();
+    }
+    return ctx;
+  };
+
+  const call = async (api, data) => {
+    const started = await fetch("/gradio_api/call/" + api, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({data: data}),
+    });
+    const {event_id} = await started.json();
+    const stream = await fetch("/gradio_api/call/" + api + "/" + event_id);
+    const raw = await stream.text();
+    let last = null;
+    raw.split("\\n").forEach((line) => {
+      if (!line.startsWith("data:")) return;
+      try { last = JSON.parse(line.slice(5).trim()); } catch (e) { /* keep the previous */ }
+    });
+    return last;
+  };
+
+  window.ebdaSpeak = async (btn) => {
+    const box = btn.closest(".ebda-actions");
+    if (!box) return;
+    const src = box.querySelector(".ebda-a");
+    const text = src ? src.textContent : "";
+    if (!text.trim()) return;
+    const label = btn.dataset.label || btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳";
+    try {
+      const audioCtx = context();
+      if (audioCtx && audioCtx.state === "suspended") await audioCtx.resume();
+      const out = await call("speak", [text]);
+      const item = Array.isArray(out) ? out[0] : out;
+      const url = item && (item.url || (item.path ? "/gradio_api/file=" + item.path : ""));
+      if (!url || !audioCtx) throw new Error("no audio");
+      const bytes = await (await fetch(url)).arrayBuffer();
+      const buffer = await audioCtx.decodeAudioData(bytes);
+      const node = audioCtx.createBufferSource();
+      node.buffer = buffer;
+      node.connect(audioCtx.destination);
+      node.onended = () => { btn.textContent = label; btn.disabled = false; };
+      node.start();
+      btn.textContent = "⏹";
+    } catch (e) {
+      btn.textContent = label;
+      btn.disabled = false;
+      console.log("listen failed", e);
+    }
+  };
+
+  window.ebdaFlag = async (btn) => {
+    const box = btn.closest(".ebda-actions");
+    if (!box) return;
+    const pick = (cls) => { const el = box.querySelector(cls); return el ? el.textContent : ""; };
+    const label = btn.dataset.label || btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳";
+    try {
+      const out = await call("flag_bad", [pick(".ebda-q"), pick(".ebda-a"), pick(".ebda-l")]);
+      const status = Array.isArray(out) ? out[0] : out;
+      btn.textContent = typeof status === "string" && status ? status : "🙏";
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = label;
+      console.log("flag failed", e);
+    }
+  };
+
+  const wire = () => {
+    document.querySelectorAll(".ebda-actions").forEach((box) => {
+      if (box.dataset.wired) return;
+      box.dataset.wired = "1";
+      const speak = box.querySelector(".ebda-tts");
+      const bad = box.querySelector(".ebda-bad");
+      if (speak) {
+        speak.dataset.label = speak.textContent;
+        speak.addEventListener("click", (event) => { event.preventDefault(); window.ebdaSpeak(speak); });
+      }
+      if (bad) {
+        bad.dataset.label = bad.textContent;
+        bad.addEventListener("click", (event) => { event.preventDefault(); window.ebdaFlag(bad); });
+      }
+    });
+  };
+
+  new MutationObserver(wire).observe(document.body, {childList: true, subtree: true});
+  setInterval(wire, 1200);
+  wire();
+  return [];
+}
+"""
 
 with gr.Blocks(
     title="Organic farming advisor",
@@ -569,13 +834,26 @@ with gr.Blocks(
         media_send = gr.Button("إرسال الصوت/الصورة", variant="secondary", scale=1)
 
     gr.Markdown(
-        "⚠️ الصوت والصور بيتبعتوا لـGoogle (Gemini) للمعالجة. متـرفعش وثائق أو صور فيها بيانات شخصية.\n\n"
+        "⚠️ الصوت والصور بيتبعتوا لجوجل (Gemini) للمعالجة. متـرفعش وثائق أو صور فيها بيانات شخصية.\n\n"
         "⚠️ Voice and images are sent to Google (Gemini) for processing. Do not upload documents or "
         "photos that contain personal data.\n\n"
         "⚠️ Audio und Bilder werden zur Verarbeitung an Google (Gemini) gesendet. Keine Dokumente oder "
         "Fotos mit persönlichen Daten hochladen.",
         elem_id="privacy-note",
     )
+
+    # The page calls these two directly; the farmer never sees them.
+    with gr.Row(visible=False):
+        tts_text = gr.Textbox()
+        tts_out = gr.Audio(type="filepath", label="listen")
+        tts_fire = gr.Button("speak")
+        fb_question = gr.Textbox()
+        fb_answer = gr.Textbox()
+        fb_language = gr.Textbox()
+        fb_status = gr.Textbox()
+        fb_fire = gr.Button("flag")
+        diag_out = gr.Textbox()
+        diag_fire = gr.Button("diag")
 
     with gr.Row():
         starters = [
@@ -595,8 +873,12 @@ with gr.Blocks(
         outputs=[chatbot, audio_in, image_in],
     )
 
+    tts_fire.click(speak_text, inputs=[tts_text], outputs=[tts_out], api_name="speak")
+    fb_fire.click(flag_answer, inputs=[fb_question, fb_answer, fb_language], outputs=[fb_status], api_name="flag_bad")
+    diag_fire.click(tts_diag, inputs=None, outputs=[diag_out], api_name="tts_diag")
+
     for button, (_, text) in zip(starters, STARTERS):
         button.click(lambda t=text: t, outputs=textbox).then(respond, inputs=inputs, outputs=outputs)
 
 if __name__ == "__main__":
-    demo.launch(css=CSS, js='() => {\n  const root = document.documentElement;\n  root.classList.remove("dark");\n  root.classList.add("light");\n  root.setAttribute("data-theme", "light");\n  root.style.colorScheme = "light";\n  document.body && (document.body.style.colorScheme = "light");\n  return [];\n}', head='<meta name="color-scheme" content="light">')
+    demo.launch(css=CSS, js=JS, head='<meta name="color-scheme" content="light">')

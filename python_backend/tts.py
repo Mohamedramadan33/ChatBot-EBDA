@@ -20,6 +20,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -182,3 +183,119 @@ async def synthesize(text: str, language: str = "ar", client=None) -> bytes:
     if not audio:
         logger.info("No usable voice note was produced; the text answer goes out alone.")
     return audio
+
+# ---------------------------------------------------------------------------
+# The "listen" button on the website: the same speech, as a WAV the page plays in
+# place. Nothing is downloaded and nothing is stored on the farmer's phone.
+# ---------------------------------------------------------------------------
+
+# Model names move: the first that returns audio wins, and the one that worked is printed
+# in the Space log so the association can pin it later with TTS_MODEL.
+SPEAK_MODELS = [
+    name.strip()
+    for name in os.environ.get(
+        "TTS_SPEAK_MODELS",
+        "gemini-2.5-flash-preview-tts,gemini-2.5-pro-preview-tts,gemini-3-pro-preview-tts,gemini-3.8-flash-lite-tts",
+    ).split(",")
+    if name.strip()
+]
+
+# Voices are multilingual, but not equally good in Egyptian Arabic. The first is the one the
+# association hears by ear; the rest are fallbacks if a model refuses it.
+SPEAK_VOICES = [
+    name.strip()
+    for name in os.environ.get("TTS_SPEAK_VOICES", "Zephyr,Kore,Leda,Puck,Charon").split(",")
+    if name.strip()
+]
+
+_URL = re.compile(r"https?://\S+")
+_SPEECH_MARKS = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]")
+
+
+def for_speech_plain(text: str) -> str:
+    """The answer as something to say out loud: no links, no markup, no emoji."""
+    lines = []
+    for line in (text or "").splitlines():
+        clean = line.strip()
+        if not clean:
+            continue
+        # the video card is a link and a title, not advice
+        if clean.startswith("🎬") or "http://" in clean or "https://" in clean:
+            continue
+        clean = _URL.sub("", clean)
+        clean = clean.replace("**", "").replace("__", "").replace("`", "")
+        clean = clean.lstrip("-*•#>").strip()
+        clean = _SPEECH_MARKS.sub("", clean).strip()
+        if clean:
+            lines.append(clean)
+    return " ".join(lines)[:MAX_SPOKEN_CHARS].strip()
+
+
+def _pcm_to_wav(data: bytes, rate: int = 24000, channels: int = 1, width: int = 2) -> bytes:
+    """Gemini TTS hands back raw 16-bit PCM; a browser needs a container around it."""
+    if not data:
+        return b""
+    if data[:4] == b"RIFF":
+        return data
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(channels)
+        handle.setsampwidth(width)
+        handle.setframerate(rate)
+        handle.writeframes(data)
+    return buffer.getvalue()
+
+
+def speak_wav(text: str, language: str = "ar") -> tuple[bytes, str]:
+    """(WAV bytes, "model/voice") for the listen button, or (b"", "") when speech failed."""
+    spoken = for_speech_plain(text)
+    if not spoken or not settings.has_gemini():
+        return b"", ""
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=settings.gemini_api_key)
+    except Exception as exc:
+        logger.warning("Could not build a TTS client: %s", exc)
+        return b"", ""
+    last_error = ""
+    for model in SPEAK_MODELS:
+        for voice in SPEAK_VOICES:
+            try:
+                audio = _generate_wav(spoken, voice, client)
+            except Exception as exc:
+                last_error = f"{model}/{voice}: {type(exc).__name__}: {exc}"
+                continue
+            if not audio:
+                last_error = f"{model}/{voice}: no audio returned"
+                continue
+            wav = _pcm_to_wav(audio)
+            if not wav:
+                continue
+            logger.info("TTS spoke with %s/%s (%s bytes)", model, voice, len(wav))
+            print(f"tts_speak model={model} voice={voice} bytes={len(wav)}", flush=True)
+            return wav, f"{model}/{voice}"
+    logger.warning("TTS produced nothing: %s", last_error)
+    print(f"tts_speak failed: {last_error}", flush=True)
+    return b"", ""
+
+
+def tts_catalogue() -> str:
+    """Which speech models this key can reach, for the diagnostic button."""
+    if not settings.has_gemini():
+        return "no GEMINI_API_KEY"
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=settings.gemini_api_key)
+        names = []
+        for model in client.models.list():
+            name = getattr(model, "name", "") or ""
+            if "tts" in name.lower() or "speech" in name.lower():
+                names.append(name)
+        return ", ".join(names) or "none listed"
+    except Exception as exc:
+        return f"list failed: {type(exc).__name__}: {exc}"
