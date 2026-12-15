@@ -22,8 +22,12 @@ ARABIC = re.compile(r"[\u0600-\u06FF]")
 
 PROMPT = (
     "Translate this agricultural question into Egyptian Arabic so it can be searched in an "
-    "Arabic farming guide. Keep crop names and numbers exactly. Answer with the Arabic "
-    "question only, no explanation, no quotes, no transliteration.\n\n"
+    "Arabic farming guide. Keep crop names and numbers exactly. Use the words an Egyptian "
+    "farmer and the association's own guides use: أصناف for varieties (not أنواع), ري for "
+    "irrigation, تسميد for fertilising, مكافحة for pest control, حصاد for harvest, تخزين or "
+    "بعد الحصاد for storage, تقاوى for seed rate, مواعيد الزراعة for planting dates, "
+    "الشتل for transplanting. Answer with the Arabic question only, no explanation, no "
+    "quotes, no transliteration.\n\n"
 )
 
 

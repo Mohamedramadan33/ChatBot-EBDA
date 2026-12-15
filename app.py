@@ -41,7 +41,7 @@ try:
 except ImportError:  # a plain CPU container, where the check does not exist
     pass
 
-from python_backend.answers import youtube_cards
+from python_backend.answers import busy_reply, youtube_cards
 from python_backend.corpus_sync import sync as sync_corpus
 from python_backend.i18n import DEMO_LABEL, label_enabled
 from python_backend.rate_limit import key_for, limiter
@@ -381,12 +381,23 @@ async def respond(message: str, history: list, session_id: str):
         history.append({"role": "assistant", "content": limit_message("per_minute", lang)})
         return history, ""
 
-    turn = await run_advisor_turn(
-        session_id=session_id,
-        user_message=text,
-        channel="web",
-        external_user_id=session_id,
-    )
+    try:
+        # A model call that never returns used to hold the page open until the Space fell
+        # over. Past this cap the turn answers with the busy line instead.
+        turn = await asyncio.wait_for(
+            run_advisor_turn(
+                session_id=session_id,
+                user_message=text,
+                channel="web",
+                external_user_id=session_id,
+            ),
+            timeout=TURN_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        print(f"turn timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
+        history.append({"role": "user", "content": text})
+        history.append({"role": "assistant", "content": busy_reply(lang)})
+        return history, ""
     answer = (turn.get("answer") or "").strip()
 
     # the core appends its demo label in Arabic whatever the answer's language, and the
@@ -578,6 +589,7 @@ def actions_html(question: str, answer: str, language: str) -> str:
 
 
 TTS_DIR = Path(tempfile.gettempdir()) / "ebda-tts"
+TURN_TIMEOUT_SECONDS = float(os.environ.get("TURN_TIMEOUT_SECONDS", "45"))
 FEEDBACK_PATH = Path(os.environ.get("FEEDBACK_PATH", ".local_store/feedback.jsonl"))
 
 

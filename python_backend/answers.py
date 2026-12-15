@@ -310,6 +310,20 @@ RETRY_IN_LANGUAGE = {
 }
 
 
+# A model call that never comes back used to hang the whole page. Past the cap the turn
+# gives up and says so, in the language of the question.
+BUSY_IN_LANGUAGE = {
+    "ar": "الخدمة مشغولة دلوقتي، جرّب تاني بعد شوية.",
+    "en": "The service is busy right now. Try again in a moment.",
+    "de": "Der Dienst ist gerade ausgelastet. Versuch es gleich noch einmal.",
+}
+
+
+def busy_reply(language: str = "ar") -> str:
+    lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
+    return BUSY_IN_LANGUAGE[lang]
+
+
 def retry_reply(language: str = "ar") -> str:
     lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
     return RETRY_IN_LANGUAGE[lang]
