@@ -33,6 +33,7 @@ from .answers import (
     engineer_closing,
     engineer_phone,
     finalize_answer,
+    hedges_coverage,
     should_close,
     strip_unsourced_numbers,
     whatsapp_question_link,
@@ -1057,6 +1058,7 @@ async def run_advisor_turn(
 
     no_answer = False
     general_used = False
+    raw_answer = ""
     image_parts: list[Any] = []
     if has_image:
         clean_b64 = re.sub(r"^data:[^;]+;base64,", "", image_base64 or "").strip()
@@ -1111,6 +1113,20 @@ async def run_advisor_turn(
         )
     else:
         raw_answer = await asyncio.to_thread(_generate_answer, prompt, history, image_parts)
+
+    if raw_answer and not no_answer and not general_used and hedges_coverage(raw_answer):
+        # The files answered nothing and the model said so itself. The farming scope says
+        # answer it, so ask again for general knowledge, with the same no-figure guard.
+        general = await asyncio.to_thread(
+            _generate_answer,
+            build_general_answer_prompt(query, language, channel),
+            history,
+            image_parts,
+        )
+        if general and strip_unsourced_numbers(general, [], language=language).strip() == general.strip():
+            raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
+            escalated = "[[NEEDS_ENGINEER]]" in general
+            general_used = True
 
     if no_answer:
         named = rag_pipeline.detect_crops(search_text or text) or []
@@ -1210,7 +1226,9 @@ async def run_advisor_turn(
     answer_text = with_engineer_closing(
         answer_text,
         language=language,
-        grounded=finalized["has_evidence"],
+        # A general-knowledge answer is still an answer: no closing line unless the model
+        # itself asked for a person.
+        grounded=True if general_used else finalized["has_evidence"],
         escalated=escalated,
     )
     if general_used:
