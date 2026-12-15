@@ -67,15 +67,18 @@ def _save_to_sheet(kind: str, record: dict[str, Any]) -> bool:
             return False
         tab = _env(tab_var, default_tab) or default_tab
         sheet = gspread.authorize(credentials).open_by_key(sheet_id).worksheet(tab)
+        # The column order matches the header row of each sheet exactly:
+        # registrations: time, name, phone, governorate, land_area_feddan, crops, language
+        # feedback:      time, language, crop, question, answer, verdict, reason
         if kind == "registration":
             row = [
-                record.get("registration_id", ""),
+                record.get("created_at", ""),
                 record.get("full_name", ""),
                 record.get("phone", ""),
                 record.get("governorate", ""),
                 record.get("land_area_feddan", ""),
                 record.get("current_crops", ""),
-                record.get("created_at", ""),
+                record.get("language", ""),
             ]
         else:
             row = [
@@ -84,6 +87,8 @@ def _save_to_sheet(kind: str, record: dict[str, Any]) -> bool:
                 record.get("crop", ""),
                 record.get("question", ""),
                 record.get("answer", ""),
+                record.get("verdict", "wrong"),
+                record.get("reason", ""),
             ]
         sheet.append_row(row, value_input_option="RAW")
         return True

@@ -806,7 +806,7 @@ def _finish_registration(step_result: dict[str, Any], language: str) -> dict[str
     record = step_result.get("registration")
     if not record:
         return step_result
-    if durable.save("registration", record):
+    if durable.save("registration", {**record, "language": language}):
         return step_result
     return {**step_result, "reply": t("reg_not_saved", language)}
 
