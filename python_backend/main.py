@@ -1074,8 +1074,7 @@ async def run_advisor_turn(
         raw_answer = no_answer_reply(
             language=language,
             crop=localize_crop(named_crop, language),
-            subjects=localize_topics(_crop_subjects(named_crop), language),
-            available=localize_topics(_available_crops(), language),
+            question=text,
         )
     elif axis_gap:
         raw_answer = axis_gap_answer(

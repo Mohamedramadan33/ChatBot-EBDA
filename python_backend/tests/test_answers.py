@@ -87,3 +87,35 @@ def test_a_grounded_answer_does_not_close_by_default():
 
 def test_sources_block_is_empty_without_hits():
     assert build_sources_block([]) == ""
+
+
+def test_the_no_answer_reply_is_one_sentence_without_a_crop_list():
+    from python_backend.answers import no_answer_reply
+
+    text = no_answer_reply("ar", crop="البصل", available=["الطماطم", "اليانسون"], question="سؤال")
+    assert "معنديش معلومة عن البصل" in text
+    # The crops the files do hold are not listed back at the farmer.
+    assert "الطماطم" not in text and "اليانسون" not in text
+    assert "💰" not in text
+    # The person to call is still there.
+    assert "مهندس" in text
+
+
+def test_the_no_answer_reply_speaks_each_language():
+    from python_backend.answers import no_answer_reply
+
+    assert "no information" in no_answer_reply("en")
+    assert "keine Angaben" in no_answer_reply("de")
+
+
+def test_the_whatsapp_button_carries_the_question(monkeypatch):
+    from python_backend.answers import whatsapp_question_link
+
+    monkeypatch.delenv("HANDOFF_WHATSAPP_NUMBER", raising=False)
+    assert whatsapp_question_link("البصل بيتخزن إزاي؟") == ""
+
+    monkeypatch.setenv("HANDOFF_WHATSAPP_NUMBER", "+20 100 000 0000")
+    link = whatsapp_question_link("البصل بيتخزن إزاي؟")
+    assert link.startswith('<a class="ebda-wa" href="https://wa.me/201000000000?text=')
+    # The question travels encoded, so the link opens with it already written.
+    assert "%D8%A7" in link
