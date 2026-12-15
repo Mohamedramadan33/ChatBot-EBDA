@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 import httpx
 
@@ -169,8 +170,17 @@ async def read_questions(image_bytes: bytes, mime_type: str = "image/jpeg", clie
     questions = []
     for line in text.splitlines():
         line = line.strip(" -•\t\u200f\u200e")
-        if len(line) >= 8 and ("?" in line or "؟" in line or ":" in line or len(line) > 12):
-            questions.append(line)
+        if not line:
+            continue
+        # A sheet of three questions often comes back as one line. The question marks and the
+        # numbering still separate them, so they are split out instead of being answered as one.
+        parts = re.split(r"(?<=[؟?])|\s+(?=(?:س|Q|F)\s?\d)", line)
+        for part in parts:
+            part = part.strip(" -•\t\u200f\u200e")
+            part = re.sub(r"^(?:س|Q|F)\s?\d+\s*[-–).:]?\s*", "", part).strip()
+            part = re.sub(r"^\d+\s*[-–).:]\s*", "", part).strip()
+            if len(part) >= 8:
+                questions.append(part)
     return questions[:6]
 
 async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", client=None) -> str:

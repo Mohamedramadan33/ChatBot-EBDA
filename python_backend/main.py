@@ -24,6 +24,7 @@ from .answers import (
     axis_gap_answer,
     no_answer_reply,
     price_reply,
+    retry_reply,
     localize_crop,
     localize_topics,
     for_speech,
@@ -858,7 +859,11 @@ async def run_advisor_turn(
     else:
         raw_answer = _generate_answer(prompt, history, image_parts)
     if not raw_answer:
-        raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved, query)
+        if language != "ar" and retrieved and not has_image:
+            # The extractive fallback would quote Arabic at a reader who asked in English.
+            raw_answer = retry_reply(language)
+        else:
+            raw_answer = VISION_FALLBACK_ANSWER if has_image else _extractive_answer(retrieved, query)
 
     NO_VIDEO_LINE = {
         "ar": (

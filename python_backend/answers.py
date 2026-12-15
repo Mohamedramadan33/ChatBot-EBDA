@@ -300,6 +300,21 @@ PRICE_COSTS = {
 }
 
 
+# The extractive fallback quotes the records as they are written, which is Arabic. For a
+# reader who asked in English or German that is the wrong language, so the fallback says so
+# instead of handing back an Arabic paragraph.
+RETRY_IN_LANGUAGE = {
+    "ar": "معلش، مش قادر أجمّع الرد دلوقتي. جرّب تسأل تاني بعد لحظة.",
+    "en": "Sorry, I could not put the answer together just now. Ask me again in a moment.",
+    "de": "Entschuldigung, ich konnte die Antwort gerade nicht zusammenstellen. Frag mich gleich noch einmal.",
+}
+
+
+def retry_reply(language: str = "ar") -> str:
+    lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE
+    return RETRY_IN_LANGUAGE[lang]
+
+
 def price_reply(language: str = "ar", crop: str = "", has_costs: bool = False) -> str:
     """No price is quoted here, and no cost figure is dressed up as one."""
     lang = language if language in i18n.SUPPORTED else i18n.DEFAULT_LANGUAGE

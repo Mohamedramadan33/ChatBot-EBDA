@@ -226,11 +226,29 @@ def build_rag_augmented_prompt(
     if language in ("en", "de"):
         # The answer's language is not a suggestion: the guide text is Arabic, so the model
         # drifts into it unless the language is stated as a rule of its own.
-        lock = (
-            "Write the whole reply in English only, with no Arabic sentence."
-            if language == "en"
-            else "Schreibe die ganze Antwort nur auf Deutsch, ohne englischen oder arabischen Satz."
-        )
+        # The records are Arabic and the reader is not. Quoting them is not an answer in the
+        # reader's language: the model reads the Arabic and writes what it says.
+        if language == "en":
+            lock = (
+                "LANGUAGE RULE, overrides every other rule about quoting: the records above are in Arabic "
+                "and the reader is not. Read them and write the whole reply in English. Do not copy an "
+                "Arabic sentence into the reply. Keep every number and unit exactly as it is in the record "
+                "(4-5 كجم, 65%, 2-8 أشهر, 3 أيام إلى أسبوعين) — the digits and the unit stay as written. "
+                "Keep variety, product and organism names as they are (جيزة 6 محسن, Bacillus megaterium); "
+                "Latin letters are fine, the name itself must not change. If you are not sure how to render "
+                "a term, write the English word and put the Arabic term in brackets after it."
+            )
+        else:
+            lock = (
+                "SPRACHREGEL, gilt vor jeder anderen Regel zum Zitieren: Die Aufzeichnungen oben sind "
+                "arabisch, der Leser nicht. Lies sie und schreibe die ganze Antwort auf Deutsch. Übernimm "
+                "keinen arabischen Satz in die Antwort. Zahlen und Einheiten bleiben genau wie in der "
+                "Aufzeichnung (4-5 كجم, 65%, 2-8 أشهر, 3 أيام إلى أسبوعين) — Ziffern und Einheit bleiben "
+                "unverändert. Sorten-, Produkt- und Organismennamen bleiben wie sie sind (جيزة 6 محسن, "
+                "Bacillus megaterium); lateinische Buchstaben sind in Ordnung, der Name selbst darf sich "
+                "nicht ändern. Wenn du einen Fachbegriff nicht sicher übersetzen kannst, schreibe das "
+                "deutsche Wort und den arabischen Begriff in Klammern dahinter."
+            )
         final_instruction = final_instruction + "\n\n" + lock
 
     return (
