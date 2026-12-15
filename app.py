@@ -19,6 +19,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -1011,24 +1012,45 @@ with gr.Blocks(
 
 demo.queue(default_concurrency_limit=CHAT_CONCURRENCY)
 
-# The widget and the messaging channels speak plain HTTP to the FastAPI app, not to Gradio,
-# and a Space runs this file. So that app is mounted under /widget: the page keeps every
-# route it had, and the widget gets its own door on the same host and its own HTTPS URL.
-# /api itself belongs to Gradio's client-side routing, which is why the API cannot live
-# there. A mount that fails must not take the page down with it, so the failure is printed
-# and the page still boots. (15 Dec)
-try:
-    from starlette.routing import Mount
+def mount_widget_door() -> bool:
+    """Serve the widget's own HTTP door from this Space, under /widget.
 
-    from python_backend.main import app as widget_api
+    The FastAPI app in python_backend.main is the door the widget and the messaging channels
+    speak to. This Space runs a Gradio app, and Gradio owns /api for its own client-side
+    routing, so that door was never reachable here: a POST to /api/chat came back 405 with
+    `allow: GET`. Two details decide whether the mount works at all:
 
-    # Gradio's own router matches before anything appended to the app, so a plain mount()
-    # lands behind the page's catch-all and never sees a request: it has to go in front.
-    # A Mount only matches its own prefix, so Gradio's routes are untouched. (15 Dec)
-    demo.app.router.routes.insert(0, Mount("/widget", app=widget_api))
-    print("widget API mounted at /widget", flush=True)
-except Exception as exc:  # noqa: BLE001 - the page must boot even if the mount cannot
-    print(f"widget API not mounted: {type(exc).__name__}: {exc}", flush=True)
+    * Gradio builds its final app inside launch(), so a mount added before launch is thrown
+      away with the app it was added to. This runs after launch returns.
+    * Gradio's included router is matched before anything appended to the app, so the mount
+      goes at the head of the route list. A Mount only claims its own prefix, so the page's
+      routes are untouched.
+
+    A failure here must never take the page down: the server is already serving when this
+    runs, so the failure is printed and the page keeps answering. (15 Dec)
+    """
+    try:
+        from starlette.routing import Mount
+
+        from python_backend.main import app as widget_api
+
+        demo.app.router.routes.insert(0, Mount("/widget", app=widget_api))
+        print("widget API mounted at /widget", flush=True)
+        return True
+    except Exception as exc:  # noqa: BLE001 - the page must keep serving
+        print(f"widget API not mounted: {type(exc).__name__}: {exc}", flush=True)
+        return False
+
 
 if __name__ == "__main__":
-    demo.launch(css=CSS, js=JS, head='<meta name="color-scheme" content="light">')
+    demo.launch(
+        css=CSS,
+        js=JS,
+        head='<meta name="color-scheme" content="light">',
+        # The server runs on its own thread so the widget door can be mounted on the app
+        # Gradio actually built, and the main thread then keeps the process alive.
+        prevent_thread_lock=True,
+    )
+    mount_widget_door()
+    while True:
+        time.sleep(3600)
