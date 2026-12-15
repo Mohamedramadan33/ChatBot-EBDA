@@ -24,6 +24,8 @@ from .answers import (
     axis_gap_answer,
     no_answer_reply,
     price_reply,
+    localize_crop,
+    localize_topics,
     for_speech,
     engineer_closing,
     engineer_phone,
@@ -509,21 +511,33 @@ def _crop_subjects(crop: str, limit: int = 6) -> list[str]:
 # Price words. A question about the cost of production is a different question and keeps
 # its normal path, because that is what the files actually hold.
 _PRICE_WORDS = re.compile(
-    r"(أسعار|اسعار|سعر|بكام|بكامة|بكم|\bprices?\b|\bprice\b|\bpreis\b|\bpreise\b|\bkosten\b|\bcosts?\b|how much)",
+    r"(أسعار|اسعار|سعر|بكام|\bprices?\b|\bprice\b|\bpreis\b|\bpreise\b|\bkosten\b|\bcosts?\b|تكلفة|تكاليف)",
     re.IGNORECASE,
 )
 _COST_QUESTION = re.compile(
     r"(تكلفة\s*الإنتاج|تكاليف\s*الإنتاج|تكلفة\s*الانتاج|تكاليف\s*الانتاج|production\s+costs?|produktionskosten)",
     re.IGNORECASE,
 )
+# "How much ..." alone is not a price question: "how much onion seed per feddan" is a seed
+# rate. It counts as one only with money or a market unit, and never with seed words.
+_AMOUNT_WORDS = re.compile(r"(how\s+much|\bكم\b|\bكام\b)", re.IGNORECASE)
+_MONEY_WORDS = re.compile(
+    r"(جنيه|جنية|ريال|دولار|يورو|\bEGP\b|\bUSD\b|\bEUR\b|\bLE\b|kilo|\bkg\b|كيلو|كجم)",
+    re.IGNORECASE,
+)
+_SEED_WORDS = re.compile(r"(بذور|تقاوي|تقاوى|شتلات|\bseeds?\b|Saatgut|Setzling)", re.IGNORECASE)
 
 
 def _is_price_question(text: str) -> bool:
     """A question about a market price, as opposed to one about the cost of producing."""
     body = (text or "").strip()
-    if not body or not _PRICE_WORDS.search(body):
+    if not body:
         return False
-    return not _COST_QUESTION.search(body)
+    if _PRICE_WORDS.search(body):
+        return not _COST_QUESTION.search(body)
+    if _AMOUNT_WORDS.search(body) and _MONEY_WORDS.search(body) and not _SEED_WORDS.search(body):
+        return True
+    return False
 
 
 def _has_cost_data(crop: str = "") -> bool:
@@ -602,7 +616,7 @@ def _definition_clarification(text: str, language: str) -> dict[str, Any] | None
     else:
         lam = f"لل{crop[2:]}" if crop.startswith("ال") else f"لـ{crop}"
         answer = (
-            f"ملفات الجمعية مفيهاش تعريف مكتوب {lam}، فيها إزاي تتعامل معاه. "
+            f"مفيش عندي تعريف مكتوب {lam}، بس عندي إزاي تتعامل معاه. "
             f"الموجود عنه: {joined}.\nتحب نبدأ بأنهي واحد؟"
         )
     return {"crop": crop, "answer": answer}
@@ -756,10 +770,38 @@ async def run_advisor_turn(
         query = f"{crop_hint} آفات وأمراض"
     else:
         query = text or VISION_QUERY_PLACEHOLDER
-    retrieved = rag_pipeline.retrieve(query, top_k=settings.rag_top_k)
+    # The files are Arabic, so an English or German question is searched in Arabic while the
+    # answer keeps the farmer's language. Without this, every English question looked like a
+    # question the files do not cover.
+    search_text = text
+    if text and language != "ar" and not has_image:
+        # Two ways to find Arabic records from a foreign-language question: the multilingual
+        # embedding of the question itself, and the same question translated to Arabic. The
+        # search that finds more records wins.
+        try:
+            from .translate import to_arabic
+
+            translated = await to_arabic(text, language)
+        except Exception as exc:  # noqa: BLE001 - searching the original is still better
+            logger.warning("Translation step failed: %s", exc)
+            translated = ""
+        native_hits = rag_pipeline.retrieve(text, top_k=settings.rag_top_k)
+        arabic_hits = (
+            rag_pipeline.retrieve(translated, top_k=settings.rag_top_k) if translated else []
+        )
+        if translated:
+            print(
+                f"query_translated {language}: {translated} "
+                f"(native={len(native_hits)} arabic={len(arabic_hits)})",
+                flush=True,
+            )
+        retrieved = arabic_hits if len(arabic_hits) >= len(native_hits) else native_hits
+        search_text = translated or text
+    else:
+        retrieved = rag_pipeline.retrieve(search_text or query, top_k=settings.rag_top_k)
     # The subject the farmer named is decisive: when the crop has nothing on that subject,
     # the answer says so instead of answering from a different subject.
-    asked_axes = detect_axes(str(globals().get("search_text") or text or ""))
+    asked_axes = detect_axes(search_text or text or "")
     axis_gap = bool(asked_axes) and not retrieved
     # What leaves the machine is the farmer's own question plus the association's chunks.
     # The farm profile and the earlier turns stay here: they are the farmer's data and the
@@ -791,7 +833,7 @@ async def run_advisor_turn(
     if _is_price_question(text) and not has_image:
         # A price question gets the price answer, whatever the retrieval found: a
         # feasibility study holds production costs, and a cost is not today's price.
-        named = rag_pipeline.detect_crops(text) or []
+        named = rag_pipeline.detect_crops(search_text or text) or []
         price_crop = (named[0] if named else "") or crop_hint
         raw_answer = with_engineer_closing(
             price_reply(language, crop=price_crop, has_costs=_has_cost_data(price_crop)),
@@ -801,13 +843,13 @@ async def run_advisor_turn(
     elif not retrieved and not has_image:
         # Nothing in the files answers this. Say so in one sentence and show what the files
         # do hold, instead of circling the question with advice from a neighbouring page.
-        named = rag_pipeline.detect_crops(text) or []
+        named = rag_pipeline.detect_crops(search_text or text) or []
         named_crop = (named[0] if named else "") or crop_hint
         raw_answer = no_answer_reply(
             language=language,
-            crop=named_crop,
-            subjects=_crop_subjects(named_crop),
-            available=_available_crops(),
+            crop=localize_crop(named_crop, language),
+            subjects=localize_topics(_crop_subjects(named_crop), language),
+            available=localize_topics(_available_crops(), language),
         )
     elif axis_gap:
         raw_answer = axis_gap_answer(

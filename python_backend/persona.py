@@ -203,8 +203,8 @@ def build_rag_augmented_prompt(
         rag_block = "\n\n".join(chunk_blocks)
         grounding_rule = (
             "اعتمد على السجلات أعلاه فقط. كل رقم أو معدل أو موعد تكتبه لازم يكون موجود فيها حرفياً. "
-            "لو السجلات مش كفاية للإجابة، قول بصراحة إن ملفات الجمعية مش مغطية السؤال ده، "
-            "وأي كلام عام بعدها لازم يتوضح قبله إنه عام ومش من الملفات."
+            "لو السجلات مش كفاية للإجابة، اكتب سطر واحد بس إن مفيش عندك معلومة عن ده واقف. "
+            "ممنوع تنفي التغطية وتكمل بكلام عام في نفس الرد: إما جواب من السجلات، أو إنك تقول مفيش."
         )
     else:
         rag_block = "لا يوجد أي سجل مطابق في ملفات الجمعية لهذا السؤال."
@@ -223,6 +223,15 @@ def build_rag_augmented_prompt(
         channel_rule = "صِغ الرد للموقع الرسمي للشركة/الجمعية: إجابة منظمة وواضحة بعناوين فرعية (**عنوان:**) ونقاط عملية بمعدلات الفدان."
 
     final_instruction = ANSWER_INSTRUCTION.get(language, ANSWER_INSTRUCTION["ar"])
+    if language in ("en", "de"):
+        # The answer's language is not a suggestion: the guide text is Arabic, so the model
+        # drifts into it unless the language is stated as a rule of its own.
+        lock = (
+            "Write the whole reply in English only, with no Arabic sentence."
+            if language == "en"
+            else "Schreibe die ganze Antwort nur auf Deutsch, ohne englischen oder arabischen Satz."
+        )
+        final_instruction = final_instruction + "\n\n" + lock
 
     return (
         f"[القناة]: {channel.upper()}\n"

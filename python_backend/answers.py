@@ -309,6 +309,58 @@ def price_reply(language: str = "ar", crop: str = "", has_costs: bool = False) -
     return body
 
 
+# The crop names the files hold, said in the language the farmer asked in. A name with no
+# entry here is left out of a non-Arabic list rather than dropped into it in Arabic.
+CROP_IN_ENGLISH = {
+    "الطماطم": "tomatoes", "البصل": "onions", "اليانسون": "anise", "العنب": "grapes",
+    "الشمر": "fennel", "البرتقال": "oranges", "المانجا": "mango", "الأرز": "rice",
+    "الارز": "rice", "القمح": "wheat", "الذرة": "maize", "الفلفل": "peppers",
+    "الباذنجان": "aubergine", "الخيار": "cucumber", "البطاطس": "potatoes",
+    "الفراولة": "strawberries", "الزيتون": "olives", "السمسم": "sesame",
+    "الكمون": "cumin", "الكزبرة": "coriander", "الحمص": "chickpeas", "العدس": "lentils",
+    "الزراعة العضوية": "organic farming", "حلقات تدريبية": "training sessions",
+    "الأسمدة والكمبوست": "fertilisers and compost", "الاسمدة والكمبوست": "fertilisers and compost",
+    "الأجروفورست": "agroforestry", "الاجروفورست": "agroforestry",
+    "خدمات الجمعية": "association services", "الأرز": "rice",
+}
+CROP_IN_GERMAN = {
+    "الطماطم": "Tomaten", "البصل": "Zwiebeln", "اليانسون": "Anis", "العنب": "Weintrauben",
+    "الشمر": "Fenchel", "البرتقال": "Orangen", "المانجا": "Mango", "الأرز": "Reis",
+    "الارز": "Reis", "القمح": "Weizen", "الذرة": "Mais", "الفلفل": "Paprika",
+    "الباذنجان": "Aubergine", "الخيار": "Gurke", "البطاطس": "Kartoffeln",
+    "الفراولة": "Erdbeeren", "الزيتون": "Oliven", "السمسم": "Sesam",
+    "الكمون": "Kümmel", "الكزبرة": "Koriander", "الحمص": "Kichererbsen", "العدس": "Linsen",
+    "الزراعة العضوية": "ökologischer Anbau", "حلقات تدريبية": "Schulungen",
+    "الأسمدة والكمبوست": "Dünger und Kompost", "الاسمدة والكمبوست": "Dünger und Kompost",
+    "الأجروفورست": "Agroforstwirtschaft", "الاجروفورست": "Agroforstwirtschaft",
+    "خدمات الجمعية": "Leistungen des Verbands",
+}
+
+
+def localize_crop(crop: str, language: str = "ar") -> str:
+    """One crop name in the language of the answer."""
+    name = (crop or "").strip()
+    if not name or language == "ar":
+        return name
+    table = CROP_IN_GERMAN if language == "de" else CROP_IN_ENGLISH
+    return table.get(name, "")
+
+
+def localize_topics(names: list[str] | None, language: str = "ar") -> list[str]:
+    """A list of subjects in the language of the answer, Arabic names left out when foreign."""
+    items = [str(name or "").strip() for name in (names or [])]
+    items = [name for name in items if name]
+    if language == "ar":
+        return items
+    table = CROP_IN_GERMAN if language == "de" else CROP_IN_ENGLISH
+    out: list[str] = []
+    for name in items:
+        translated = table.get(name)
+        if translated and translated not in out:
+            out.append(translated)
+    return out
+
+
 def no_answer_reply(
     language: str = "ar",
     crop: str = "",

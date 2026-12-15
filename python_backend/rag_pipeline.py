@@ -588,12 +588,21 @@ class AgronomyRAGPipeline:
         )
         pool = max(top_k * 4, 20)
 
+        # The files are Arabic, the embeddings are multilingual. An English or German
+        # question shares almost no words with the Arabic text, so the word-coverage gate
+        # that protects against off-topic questions would reject a question the files do
+        # answer. For a non-Arabic question the vector side decides instead, at a floor
+        # fitted to cross-lingual similarity.
+        non_arabic = not re.search(r"[\u0600-\u06FF]", query)
         coverage = self.lexical.query_coverage(query)
         detected_crops = self.detect_crops(query)
         gate = check_evidence_gate(query, coverage, crops=detected_crops)
-        if not gate.answerable:
+        if not gate.answerable and not non_arabic:
             # Nothing to retrieve: the question is outside what these files cover.
             return []
+        if non_arabic:
+            cross_floor = float(os.environ.get("RAG_CROSSLINGUAL_FLOOR", "0.30"))
+            min_similarity = min(min_similarity, cross_floor)
 
         wants_video = asks_for_video(query)
         intended_axes = set(gate.axes)
@@ -615,6 +624,9 @@ class AgronomyRAGPipeline:
         # Without embeddings there is no second retriever to carry a short query, so the
         # lexical floor drops: a two-word question still has to find its record.
         lexical_floor = min_lexical_score if self.vector_enabled else max(1.0, min_lexical_score * 0.35)
+        if non_arabic:
+            # A Latin-script query cannot match Arabic words; the vector side carries it.
+            lexical_floor = float("inf")
         lexical_hits = [
             hit
             for hit in self.lexical.search(query, top_k=pool, allowed_ids=allowed_ids)
