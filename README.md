@@ -1,16 +1,16 @@
 ---
-title: Chatbot Ebda
-emoji: 🦀
-colorFrom: indigo
-colorTo: red
+title: Organic farming advisor
+emoji: 🌱
+colorFrom: green
+colorTo: gray
 sdk: gradio
-sdk_version: 6.32.0
-python_version: '3.12'
+sdk_version: 6.33.0
 app_file: app.py
 pinned: false
 license: mit
-short_description: AgriPulse RAG Chatbot for EBDA
+short_description: Organic farming advisor, Arabic English German
 ---
+
 
 # AgriPulse — EBDA & Economy of Love Organic Agricultural Advisor
 
@@ -84,3 +84,25 @@ python3 python_backend/scripts/check_no_private_data.py
 `github/workflows/sync.yml` بيعمل force push للريبو كله (بالبيانات) على Hugging Face Space عام
 مع كل push على `main`. اتضاف له خطوة بتمنع النشر لو فيه بيانات خاصة متتبعة، لكن الأفضل تحدده
 أو تشيله بعد تنضيف التاريخ.
+
+---
+
+# Organic farming advisor
+
+A chat advisor for organic farming in Arabic, English and German: one point per line, an emoji
+that fits the point, and a handoff to a human when the question is beyond the material.
+
+The knowledge lives in a private dataset that this Space reads at startup with a read token
+from its secrets. No source document is part of this repository, and nothing here contains
+personal data. Without the token the app still starts and says the content is not loaded.
+
+---
+
+# Organic farming advisor
+
+A chat advisor for organic farming in Arabic, English and German: one point per line, an emoji
+that fits the point, and a handoff to a human when the question is beyond the material.
+
+The knowledge lives in a private dataset that this Space reads at startup with a read token
+from its secrets. No source document is part of this repository, and nothing here contains
+personal data. Without the token the app still starts and says the content is not loaded.
