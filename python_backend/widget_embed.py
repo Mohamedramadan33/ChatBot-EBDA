@@ -2,7 +2,10 @@
 
 One line on any page:
 
-    <script src="https://<service>.onrender.com/widget.js" data-api="https://<service>.onrender.com"></script>
+    <script src="https://<host>/widget.js" data-api="https://<host>"></script>
+
+where <host> is the service root on a standalone API host, or the Space's own /widget
+prefix when the page and the API share one Space.
 
 The script builds a launcher and a small chat panel, posts to the same /api/chat the other
 two doors use, and keeps its session id in localStorage so the conversation continues
@@ -353,7 +356,7 @@ DEMO_PAGE_HTML = """<!doctype html>
     <p><code>__SNIPPET__</code></p>
     <pre>__SNIPPET_ESCAPED__</pre>
   </main>
-  <script src="/widget.js" data-api="__API_BASE__" data-lang="__LANG__" data-ebda-widget></script>
+  <script src="__API_BASE__/widget.js" data-api="__API_BASE__" data-lang="__LANG__" data-ebda-widget></script>
 </body>
 </html>
 """

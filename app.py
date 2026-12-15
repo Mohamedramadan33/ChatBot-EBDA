@@ -1011,5 +1011,19 @@ with gr.Blocks(
 
 demo.queue(default_concurrency_limit=CHAT_CONCURRENCY)
 
+# The widget and the messaging channels speak plain HTTP to the FastAPI app, not to Gradio,
+# and a Space runs this file. So that app is mounted under /widget: the page keeps every
+# route it had, and the widget gets its own door on the same host and its own HTTPS URL.
+# /api itself belongs to Gradio's client-side routing, which is why the API cannot live
+# there. A mount that fails must not take the page down with it, so the failure is printed
+# and the page still boots. (15 Dec)
+try:
+    from python_backend.main import app as widget_api
+
+    demo.app.mount("/widget", widget_api)
+    print("widget API mounted at /widget", flush=True)
+except Exception as exc:  # noqa: BLE001 - the page must boot even if the mount cannot
+    print(f"widget API not mounted: {type(exc).__name__}: {exc}", flush=True)
+
 if __name__ == "__main__":
     demo.launch(css=CSS, js=JS, head='<meta name="color-scheme" content="light">')
