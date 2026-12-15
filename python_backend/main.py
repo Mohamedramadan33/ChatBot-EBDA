@@ -1412,7 +1412,13 @@ async def widget_script() -> Response:
 @app.get("/embed")
 async def embed_demo(request: Request, lang: str = Query(default="ar")) -> Response:
     """Demo page showing the widget and the exact snippet to paste, in the page language."""
-    base_url = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    # The mount prefix counts: served at /widget/embed, the snippet has to point at
+    # /widget/widget.js, or the page asks for a file that is not there. (15 Dec)
+    mounted_at = (request.scope.get("root_path") or "").rstrip("/")
+    base_url = (
+        os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+        or f"{str(request.base_url).rstrip('/')}{mounted_at}"
+    )
     return Response(content=render_embed_page(base_url, lang), media_type="text/html; charset=utf-8")
 
 
