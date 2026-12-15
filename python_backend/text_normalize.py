@@ -76,3 +76,57 @@ def strip_definite_article(token: str) -> str:
 def normalize_for_match(text: str) -> str:
     """Normalised text with punctuation collapsed, for substring comparisons."""
     return " ".join(tokenize(text, drop_stopwords=False))
+
+
+# --------------------------------------------------------------------------------------
+# The farmer's verbs are not the files' verbs.
+#
+# The association's files are written in the written Arabic of the sheets: «الري»,
+# «التسميد», «الحصاد», «التقليم». A farmer asking «الخيار بيتسقى كام مرة؟» shares no word
+# with that page, so the lexical side finds nothing and the question dies as «مفيش معلومة»
+# although the answer is on the page. (15 Dec)
+#
+# Each pattern is the Egyptian present tense of one field verb: an optional ه or ب, the
+# person prefix ي/ت/ن, an optional ت, the stem, and an optional ending. The stems are
+# agronomic verbs only, and a whole token has to match, so a crop name, a number, a price
+# or an unrelated word can never be rewritten. The replacement is the word the files
+# actually use, which is what the retrieval needs to see.
+_DIALECT_VERBS = (
+    ("سق", "ري"),        # بيتسقى · بتتسقي · يسقي · اسقى
+    ("سمد", "تسميد"),    # بتتسمد · بيتسمد · اسمد
+    ("حصد", "حصاد"),     # بيتحصد · بتتحصد · احصد
+    ("زرع", "زراعه"),    # بيتزرع · بتتزرع · ازرع
+    ("قلم", "تقليم"),    # بيتقلّم · بتتقلّم · اقلم
+    ("روي", "ري"),       # بيتروى · بتتروى
+    ("شتل", "شتل"),      # بيشتل · بتشتل · اشتل
+    ("نقل", "نقل"),      # بيتنقل · بتتنقل
+    ("خزن", "تخزين"),    # بيتخزن · بتتخزن · اخزن
+    ("غطي", "تغطيه"),    # بيتغطى · بتتغطى
+    ("رش", "رش"),        # بيرش · بترش · ارش
+    ("مرض", "امراض"),    # بيمرض · بتمرض
+)
+
+def _dialect_pattern(stem: str) -> "re.Pattern[str]":
+    """One verb family: an optional ه/ب, the person prefix, an optional ت, the stem, an
+    optional ending, and nothing else touching it on either side."""
+    return re.compile(
+        rf"(?<![\w\u0621-\u064A])(?:ه?ب?[يتن]ت?{stem}|ا{stem})(?:[يى]|وا|و|ه)?(?![\w\u0621-\u064A])"
+    )
+
+
+_DIALECT_FORMS = tuple((_dialect_pattern(stem), written) for stem, written in _DIALECT_VERBS)
+
+
+def expand_dialect_verbs(text: str) -> str:
+    """The question with its Egyptian field verbs written the way the files write them.
+
+    Everything else is left alone: the crop name, the governorate, every number and every
+    other word come back as they went in, apart from the orthography folding that
+    `normalize` already does for matching. An empty string stays empty.
+    """
+    if not text:
+        return ""
+    folded = normalize(text)
+    for pattern, written in _DIALECT_FORMS:
+        folded = pattern.sub(written, folded)
+    return folded

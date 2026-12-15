@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from .admin_dashboard import aggregate, render_csv, render_dashboard
 from . import demo_data, durable, organic_guard
 from .axis_intent import detect_axes
+from .text_normalize import normalize_for_match, strip_definite_article, tokenize
 from .answers import (
     GENERAL_KNOWLEDGE_MARKER,
     axis_gap_answer,
@@ -381,6 +382,45 @@ class GoogleSheetSyncRequest(BaseModel):
 class VectorQueryRequest(BaseModel):
     query: str
     top_k: int = 5
+
+
+# A question that opens with a connector is about what was just discussed: «وكام مرة أسقي؟»,
+# «ولو الأرض مالحه؟», «طب لو زرعته في الصيف؟». A question that opens with its own subject
+# («الخيار بيتتسقى كام مرة؟») is not, and must not inherit the previous crop. (15 Dec)
+_FOLLOW_UP_OPENERS = ("وكمان", "وكذلك", "ولو", "وبعدين", "وبعد", "و")
+
+
+def _looks_like_a_follow_up(text: str) -> bool:
+    tokens = normalize_for_match(text or "").split()
+    if not tokens:
+        return False
+    first = tokens[0]
+    if first in {"طب", "also", "and", "und"}:
+        return True
+    return any(first.startswith(opener) for opener in _FOLLOW_UP_OPENERS)
+
+
+def _crop_from_the_turn_before(session_id: str) -> str:
+    """The crop the previous turn was about, or "" when there is none to carry.
+
+    The conversation store already holds the last exchange, so a follow-up can be scoped to
+    the crop it is really about without asking the farmer to repeat it.
+    """
+    try:
+        history = store.get_genai_history(session_id, max_turns=3)
+    except Exception as exc:  # noqa: BLE001 - a missing history is not a failed turn
+        logger.warning("Could not read the previous turn: %s", exc)
+        return ""
+    for item in reversed(history or []):
+        if str(getattr(item, "role", "")) != "user":
+            continue
+        text = " ".join(
+            str(getattr(part, "text", "") or "") for part in (getattr(item, "parts", None) or [])
+        )
+        crops = rag_pipeline.detect_crops(text)
+        if crops:
+            return crops[0]
+    return ""
 
 
 async def _general_answer(
@@ -830,12 +870,53 @@ def _crop_subjects(crop: str) -> list[str]:
         return []
 
 
+_BARE_NAME_FILLERS = {
+    "عندي", "عندنا", "فيه", "في", "يا", "باشا", "هو", "هي", "ده", "دي",
+    # «بصل ابى» is white onion and «بطاطا حلوه» is sweet potato: a colour or a variety
+    # qualifier is part of the crop's name, not a subject of its own. (15 Dec)
+    "ابي", "ابيض", "ابيضه", "احمر", "حمرا", "بلدي", "جاف", "حلو", "حلوه",
+}
+
+
+def _is_a_bare_crop_name(text: str) -> bool:
+    """«بصل ابى» and «بندورة» are the whole question: the crop and nothing else."""
+    tokens = normalize_for_match(text or "").split()
+    if not tokens or len(tokens) > 4:
+        return False
+    if detect_axes(text or ""):
+        return False
+    crops = rag_pipeline.detect_crops(text or "")
+    if not crops:
+        return False
+    # Every spelling the crop is known by, not only its written name: «قوطه» is a tomato
+    # and the token in the question is the alias, not «الطماطم». (15 Dec)
+    crop_tokens: set[str] = set()
+    for crop in crops:
+        for spelling in rag_pipeline._crop_spellings.get(crop, []):
+            crop_tokens.update(spelling)
+            crop_tokens.update(strip_definite_article(token) for token in spelling)
+        crop_tokens.update(tokenize(crop, drop_stopwords=False))
+        crop_tokens.update(strip_definite_article(t) for t in tokenize(crop, drop_stopwords=False))
+    rest = [
+        token
+        for token in tokens
+        if strip_definite_article(token) not in crop_tokens and token not in _BARE_NAME_FILLERS
+    ]
+    return not rest
+
+
 def _definition_clarification(text: str, language: str) -> dict[str, Any] | None:
     """A crop definition the files do not hold: name the subjects and ask which one."""
     match = _DEFINITION.match(text or "")
-    if not match:
+    if match:
+        subject = match.group("subject") or ""
+    elif _is_a_bare_crop_name(text):
+        # A bare crop name asks for that crop. The subject list is a better answer than
+        # «مفيش معلومة» about a crop the files do cover. (15 Dec)
+        subject = text or ""
+    else:
         return None
-    crops = rag_pipeline.detect_crops(match.group("subject") or "")
+    crops = rag_pipeline.detect_crops(subject)
     if not crops:
         return None
     crop = crops[0]
@@ -1058,6 +1139,20 @@ async def run_advisor_turn(
     # answer keeps the farmer's language. Without this, every English question looked like a
     # question the files do not cover.
     search_text = text
+    # A follow-up («وكام مرة أسقي؟», «ولو الأرض مالحه؟») names no crop, and a retrieval
+    # without one searches the whole corpus: the tomato question landed on a basil drying
+    # page and a summer-planting question found nothing. The crop from the turn before is
+    # the subject of the sentence. A crop named in this question always wins: this is only
+    # the fallback when it names none. (15 Dec)
+    carried_crop = ""
+    if text and not has_image and _looks_like_a_follow_up(text) and not rag_pipeline.detect_crops(text):
+        carried_crop = _crop_from_the_turn_before(session_id)
+
+    def _scoped(question: str) -> str:
+        """The question with the carried crop in front of it, for the retrievers only."""
+        if not carried_crop or not question:
+            return question
+        return f"{carried_crop} {question}"
     if text and language != "ar" and not has_image:
         # Two ways to find Arabic records from a foreign-language question: the multilingual
         # embedding of the question itself, and the same question translated to Arabic. The
@@ -1072,10 +1167,12 @@ async def run_advisor_turn(
         # Retrieval is CPU work over the local index: off the event loop, so one slow
         # question cannot freeze every other visitor's page.
         native_hits = await asyncio.to_thread(
-            rag_pipeline.retrieve, text, top_k=settings.rag_top_k
+            rag_pipeline.retrieve, _scoped(text), top_k=settings.rag_top_k
         )
         arabic_hits = (
-            await asyncio.to_thread(rag_pipeline.retrieve, translated, top_k=settings.rag_top_k)
+            await asyncio.to_thread(
+                rag_pipeline.retrieve, _scoped(translated), top_k=settings.rag_top_k
+            )
             if translated
             else []
         )
@@ -1089,7 +1186,7 @@ async def run_advisor_turn(
         search_text = translated or text
     else:
         retrieved = await asyncio.to_thread(
-            rag_pipeline.retrieve, search_text or query, top_k=settings.rag_top_k
+            rag_pipeline.retrieve, _scoped(search_text or query), top_k=settings.rag_top_k
         )
     # The subject the farmer named is decisive: when the crop has nothing on that subject,
     # the answer says so instead of answering from a different subject.

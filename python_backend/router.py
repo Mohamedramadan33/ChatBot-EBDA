@@ -59,6 +59,12 @@ _ASSOCIATION_TERMS_LATIN = ("association", "ebda", "verband", "verein", "vereini
 
 REGISTRATION_HINT = t("registration_hint", "ar")
 
+# Words that turn a joining message into a question about joining rather than a request.
+_REQUIREMENT_MARKERS = (
+    "محتاج", "مطلوب", "اوراق", "ورق", "رسوم", "شروط", "تكلفه", "بفلوس",
+    "documents", "requirements", "fees", "cost", "unterlagen", "gebuhren", "kosten",
+)
+
 # A phrase longer than this is treated as a question, never as a menu pick.
 _MAX_COMMAND_LENGTH = 40
 
@@ -78,6 +84,11 @@ def route_message(text: str) -> Route:
     normalized = normalize_for_match(text or "")
     if not normalized:
         return Route("rag")
+    if is_a_joining_request(text):
+        # «إزاي أنضم للجمعية؟» is not a question to answer, it is the start of a
+        # registration: the farmer asked how to join, so the flow opens instead of a
+        # refusal with a hint under it. This sits in front of the scope check on purpose.
+        return Route("registration", matched="join")
     if len(normalized) > _MAX_COMMAND_LENGTH:
         # Long enough to be a question, even if it contains "تسجيل" or "قائمة".
         return Route("rag")
@@ -88,6 +99,32 @@ def route_message(text: str) -> Route:
     if normalized in _THANKS_NORMALIZED:
         return Route("thanks", matched=normalized)
     return Route("rag")
+
+
+def is_a_joining_request(text: str) -> bool:
+    """A message that asks to join, rather than one that merely mentions joining.
+
+    A join word plus either the association or a short message: «عايز أسجل» is a request,
+    «الجمعية قدمت إيه للمزارعين؟» is a question. Anything long is left to retrieval. (15 Dec)
+    """
+    tokens = normalize_for_match(text or "").split()
+    if not tokens:
+        return False
+    has_join = any(token in _JOIN_TERMS or token.lstrip("وا") in _JOIN_TERMS for token in tokens)
+    if not has_join:
+        lowered = (text or "").lower()
+        has_join = any(term in lowered for term in _JOIN_TERMS_LATIN)
+    if not has_join:
+        return False
+    # «التسجيل في الجمعية محتاج إيه من أوراق؟» asks about the requirements: it is a question
+    # to answer, not a request to start, and opening the flow would ask for a name instead
+    # of telling the farmer what to bring. (15 Dec)
+    lowered = (text or "").lower()
+    if any(marker in lowered for marker in _REQUIREMENT_MARKERS) or any(
+        marker in tokens for marker in _REQUIREMENT_MARKERS
+    ):
+        return False
+    return mentions_association(text) or len(tokens) <= 6
 
 
 def asks_about_joining(text: str) -> bool:

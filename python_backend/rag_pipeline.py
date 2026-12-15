@@ -58,7 +58,12 @@ from .chunking import GENERAL_AXIS, Chunk, axis_label, chunks_for_directory, chu
 from .config import settings
 from .lexical import LexicalIndex
 from .plant_catalog import CROPS_OUTSIDE_THE_FILES, EMBEDDED_CROP_INDEX
-from .text_normalize import normalize_for_match, strip_definite_article, tokenize
+from .text_normalize import (
+    expand_dialect_verbs,
+    normalize_for_match,
+    strip_definite_article,
+    tokenize,
+)
 
 RRF_K = 60
 
@@ -256,7 +261,10 @@ class AgronomyRAGPipeline:
         Token-sequence matching rather than substring matching, so "كرات" (leek) does not
         fire inside another word and "الفول السوداني" does not also match "الفول".
         """
-        return self._match_crops(query, self._crop_tokens)
+        # The alias table is part of the vocabulary: «بندورة» and «قوطه» are tomatoes and
+        # «بطاطا حلوه» is a sweet potato, and a question written that way has to scope the
+        # retrieval to that crop like any other spelling. (15 Dec)
+        return self._match_crops(query, self._all_crop_tokens)
 
     def _build_crop_vocabulary(self) -> None:
         """The vocabulary the crop gate matches against, built once and reused."""
@@ -362,7 +370,8 @@ class AgronomyRAGPipeline:
             if span < longest and any(crop in longer for longer_span, longer in found if longer_span > span):
                 continue
             kept.append(crop)
-        return kept
+        # One crop, one entry: the alias table can name the same crop several times.
+        return list(dict.fromkeys(kept))
 
     def _seed_crop_tokens(self, chunks: list[Any]) -> None:
         """Crop names the corpus itself carries, so a guide's crop reads on a fresh store.
@@ -729,6 +738,7 @@ class AgronomyRAGPipeline:
         crop: str | None = None,
         axis: str | None = None,
         doc_kinds: set[str] | None = None,
+        expand_dialect: bool = True,
     ) -> list[dict[str, Any]]:
         """Return the best chunks for a question, fused across both retrievers.
 
@@ -737,6 +747,10 @@ class AgronomyRAGPipeline:
         query = (query or "").strip()
         if not query:
             return []
+        if expand_dialect:
+            # «بيتسقى» is not «الري»: the files use the written word, so the question is
+            # rewritten into it before either retriever sees it. See expand_dialect_verbs.
+            query = expand_dialect_verbs(query)
         top_k = top_k or settings.rag_top_k
         min_similarity = settings.rag_min_similarity if min_similarity is None else min_similarity
         min_lexical_score = (
