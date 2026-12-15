@@ -239,7 +239,26 @@ class AgronomyRAGPipeline:
         # The vocabulary the gate checks against: the association's catalogue and the crops
         # the files hold nothing on. The label is the catalogue's canonical key, because that
         # is the string the corpus carries; the display name only decorates it.
-        wider: list[tuple[str, list[str]]] = []
+        self._build_crop_vocabulary()
+
+    def detect_crops(self, query: str) -> list[str]:
+        """Crop names the question mentions, longest match first.
+
+        Token-sequence matching rather than substring matching, so "كرات" (leek) does not
+        fire inside another word and "الفول السوداني" does not also match "الفول".
+        """
+        return self._match_crops(query, self._crop_tokens)
+
+    def _build_crop_vocabulary(self) -> None:
+        """The vocabulary the crop gate matches against, built once and reused."""
+        # The corpus's own crop names come first: they are what a retrieved page is labelled
+        # with. Section headings leak into that metadata, so a label with a colon, a comma or
+        # a long sentence is skipped rather than read as a crop.
+        wider: list[tuple[str, list[str]]] = [
+            (crop, tokens)
+            for crop, tokens in self._crop_tokens
+            if tokens and len(crop) <= 25 and not any(mark in crop for mark in (":", "،"))
+        ]
         for row in EMBEDDED_CROP_INDEX:
             for alias in [row[1], *row[3]]:
                 wider.append(
@@ -268,14 +287,6 @@ class AgronomyRAGPipeline:
             spellings.setdefault(crop, []).append(tokens)
         self._crop_spellings = spellings
 
-    def detect_crops(self, query: str) -> list[str]:
-        """Crop names the question mentions, longest match first.
-
-        Token-sequence matching rather than substring matching, so "كرات" (leek) does not
-        fire inside another word and "الفول السوداني" does not also match "الفول".
-        """
-        return self._match_crops(query, self._crop_tokens)
-
     def uncovered_crop(self, query: str, hits: list[dict[str, Any]]) -> str:
         """The crop a question names that none of the retrieved pages mention, or "".
 
@@ -283,6 +294,8 @@ class AgronomyRAGPipeline:
         vanilla, and its advice would be wrong for a vanilla field. Saying there is no
         information is the honest answer, and this is the one place that decides it.
         """
+        if not self._all_crop_tokens:
+            self._build_crop_vocabulary()
         named = self._match_crops(query, self._all_crop_tokens)
         if not named:
             return ""

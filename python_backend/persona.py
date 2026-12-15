@@ -477,3 +477,59 @@ def split_message_chunks(text: str, max_chars: int) -> list[str]:
         chunks.append(part)
         remaining = remaining[split_at:].strip()
     return [c for c in chunks if c]
+
+def build_general_answer_prompt(
+    user_query: str,
+    language: str = "ar",
+    channel: str = "widget",
+) -> str:
+    """The prompt for a farming question the association's files do not answer.
+
+    The model answers from what it knows about farming, and the rules that make that safe
+    are stated as rules, not as hopes: no figures, no doses, no product names, no dates.
+    A question that needs one of those is handed to the engineer instead, and the caller
+    enforces that by dropping any answer that carries a number the files do not hold.
+    """
+    rules = (
+        "السؤال ده في مجال الزراعة، بس ملفات الجمعية مفيهاش إجابة عنه. "
+        "جاوب من معرفتك العامة عن الزراعة العضوية بأسلوب عملي قصير.\n"
+        "قواعد إلزامية:\n"
+        "1) ممنوع أي رقم: ممنوع جرعة سماد، ممنوع معدل تقاوي، ممنوع نسبة خلط، ممنوع موعد بالأيام أو الأسابيع، "
+        "ممنوع سعر. لو الإجابة محتاجة رقم من النوع ده، اكتب [[NEEDS_ENGINEER]] في آخر سطر ومتكتبش الرقم.\n"
+        "2) ممنوع اسم منتج تجاري أو مادة كيميائية أو مبيد بالاسم. اتكلم عن المبدأ والإجراء.\n"
+        "3) ممنوع تقول إن ده من ملفات الجمعية أو إن الجمعية قالت كده.\n"
+        "4) متكتبش أي رقم عربي أو إنجليزي في الرد خالص."
+    )
+    if language == "en":
+        rules = (
+            "This question is about farming, but the association's files do not answer it. "
+            "Answer from your general knowledge of organic farming, short and practical.\n"
+            "Hard rules:\n"
+            "1) No figures at all: no dose, no seed rate, no mix ratio, no timing in days or weeks, "
+            "no price. If the answer needs one, write [[NEEDS_ENGINEER]] on its own last line and "
+            "leave the figure out.\n"
+            "2) No commercial product or chemical name. Talk about the principle and the step.\n"
+            "3) Never claim the association's files or the association said this.\n"
+            "4) Write no digits at all, in any script.\n"
+            "Write the whole reply in English."
+        )
+    elif language == "de":
+        rules = (
+            "Diese Frage kommt aus der Landwirtschaft, aber die Dateien des Verbands beantworten "
+            "sie nicht. Antworte aus deinem allgemeinen Wissen über ökologischen Anbau, kurz und "
+            "praktisch.\n"
+            "Feste Regeln:\n"
+            "1) Keine Zahlen: keine Dosis, keine Saatmenge, kein Mischverhältnis, kein Zeitpunkt in "
+            "Tagen oder Wochen, kein Preis. Wenn die Antwort eine braucht, schreibe [[NEEDS_ENGINEER]] "
+            "in die letzte Zeile und lasse die Zahl weg.\n"
+            "2) Keine Produkt- oder Chemikaliennamen. Sprich über das Prinzip und den Schritt.\n"
+            "3) Behaupte nie, die Dateien oder der Verband hätten das gesagt.\n"
+            "4) Schreibe überhaupt keine Ziffern.\n"
+            "Schreibe die ganze Antwort auf Deutsch."
+        )
+    return (
+        f"[القناة]: {channel.upper()}\n"
+        f"[لغة الإجابة المطلوبة]: {LANGUAGE_NAME.get(language, 'العربية')}\n\n"
+        f"[سؤال الفلاح]:\n{user_query}\n\n"
+        f"[قواعد الإجابة]:\n{rules}"
+    )

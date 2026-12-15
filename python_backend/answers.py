@@ -54,6 +54,15 @@ CLOSING_WITHOUT_PHONE = {
 }
 
 # Shown when there is nothing at all to say: the closing line on its own still helps.
+# A general-knowledge answer says so, in its first line, before any advice. The farmer has to
+# know whether he is reading the association's files or the model's general knowledge.
+GENERAL_KNOWLEDGE_MARKER = {
+    "ar": "الإجابة دي من معرفة عامة، مش من ملفات الجمعية.",
+    "en": "This answer is general knowledge, not from the association's files.",
+    "de": "Diese Antwort ist allgemeines Wissen, nicht aus den Dateien des Verbands.",
+}
+
+
 EMPTY_ANSWER = {
     "ar": "محتاج أعرف المحصول والمشكلة اللي بتشوفها في الحقل عشان أساعدك.",
     "en": "Tell me the crop and what you are seeing in the field, and I will help.",

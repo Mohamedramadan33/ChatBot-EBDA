@@ -1,0 +1,92 @@
+"""Inside the farming scope the bot answers; outside it, a person does.
+
+A question about politics, a match or a medicine gets the honest no-answer reply. A farming
+question the files do not answer gets the model's general knowledge, marked as general and
+with no figure the files do not hold.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "مين رئيس مصر؟",
+        "إيه نتيجة ماتش الأهلي؟",
+        "عندي صداع وآخد إيه؟",
+        "إيه رأيك في البيتكوين؟",
+        "إزاي أظبط مكواة البخار؟",
+        "Wer wird Präsident?",
+        "عايز أعرف أسعار الذهب النهاردة",
+    ],
+)
+def test_a_question_outside_farming_is_out_of_scope(question):
+    from python_backend.scope import in_scope
+
+    assert in_scope(question) is False
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "إزاي أزرع الفانيلا في الصعيد؟",
+        "الطماطم بتتسمد امتى؟",
+        "الطماطم بتتسقى إزاي؟",
+        "الشتلة بتاعت الطماطم صفراء ليه؟",
+        "إزاي أسجل في الجمعية؟",
+        "What is the best fertilizer for tomatoes?",
+    ],
+)
+def test_a_farming_question_is_in_scope(question):
+    from python_backend.scope import in_scope
+
+    assert in_scope(question) is True
+
+
+def _turn(monkeypatch, question, model_reply):
+    import python_backend.main as engine
+
+    monkeypatch.setattr(engine.rag_pipeline, "retrieve", lambda *a, **k: [])
+    monkeypatch.setattr(engine, "_generate_answer", lambda *a, **k: model_reply)
+    monkeypatch.setenv("ENGINEER_PHONE", "01280960113")
+    monkeypatch.delenv("HANDOFF_WHATSAPP_NUMBER", raising=False)
+    return asyncio.run(
+        engine.run_advisor_turn(
+            session_id="scope-%s" % (abs(hash(question)) % 10000),
+            user_message=question,
+            channel="gradio",
+            external_user_id="web-visitor",
+        )
+    )["answer"]
+
+
+def test_a_farming_question_the_files_do_not_hold_is_answered_and_marked(monkeypatch):
+    answer = _turn(
+        monkeypatch,
+        "إزاي أزرع الفانيلا في الصعيد؟",
+        "الفانيلا نبات متسلق محتاج ظل جزئي ورطوبة عالية وتربة خفيفة جيدة الصرف.",
+    )
+    assert "من معرفة عامة" in answer
+    assert "الفانيلا" in answer
+    assert "معنديش معلومة" not in answer
+
+
+def test_an_out_of_scope_question_gets_the_engineer_not_the_model(monkeypatch):
+    answer = _turn(monkeypatch, "مين رئيس مصر؟", "الرئيس الحالي هو فلان.")
+    assert "معنديش معلومة" in answer
+    assert "كلم المهندس المختص" in answer
+    assert "فلان" not in answer
+
+
+def test_a_general_answer_with_a_figure_is_replaced_by_the_engineer(monkeypatch):
+    answer = _turn(
+        monkeypatch,
+        "إزاي أزرع الفانيلا؟",
+        "الفانيلا تحتاج 2 كجم تقاوي للفدان وسماد بمعدل 200 كجم.",
+    )
+    assert "معنديش معلومة" in answer
+    assert "كلم المهندس المختص" in answer
+    assert "200" not in answer
