@@ -3,7 +3,9 @@
 The Space's own disk is wiped on every restart and rebuild, so the SQLite copy and the
 local JSONL are a working copy, not the record. Each record is written twice:
 
-* a row in the association's Google Sheet, which is what a person reads;
+* a row in the association's Google Sheet, written through a small Apps Script web app the
+  association owns (no Google Cloud project, no service account, no sharing a sheet with a
+  robot account);
 * its own file in the private dataset (`registrations/<id>.json`, `feedback/<id>.jsonl`),
   which is the permanent log. One file per record, never a shared file that two writers
   download and rewrite, because that loses one of them.
@@ -16,13 +18,11 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from pathlib import Path
 from typing import Any
 
-SHEET_TABS = {
-    "registration": ("REGISTRATIONS_SHEET_ID", "REGISTRATIONS_SHEET_TAB", "registrations"),
-    "feedback": ("FEEDBACK_SHEET_ID", "FEEDBACK_SHEET_TAB", "feedback"),
-}
+import httpx
+
+RECORD_KINDS = ("registration", "feedback")
 DATASET_FOLDERS = {"registration": "registrations", "feedback": "feedback"}
 DATASET_SUFFIX = {"registration": ".json", "feedback": ".jsonl"}
 
@@ -39,62 +39,41 @@ def _record_id(kind: str, record: dict[str, Any]) -> str:
     return f"{stamp}-{uuid.uuid4().hex[:8]}" if stamp else uuid.uuid4().hex
 
 
-def _service_account_credentials():
-    """The service-account JSON, or a path to it. None when the deployment has none."""
-    raw = _env("GOOGLE_SERVICE_ACCOUNT_JSON")
-    if not raw:
-        return None
-    from google.oauth2.service_account import Credentials
-
-    info = json.loads(raw) if raw.lstrip().startswith("{") else json.loads(
-        Path(raw).read_text(encoding="utf-8")
-    )
-    return Credentials.from_service_account_info(
-        info, scopes=["https://www.googleapis.com/auth/spreadsheets"]
-    )
+WEBHOOK_TIMEOUT_SECONDS = float(os.environ.get("RECORDS_WEBHOOK_TIMEOUT_SECONDS", "10"))
 
 
-def _save_to_sheet(kind: str, record: dict[str, Any]) -> bool:
-    sheet_var, tab_var, default_tab = SHEET_TABS[kind]
-    sheet_id = _env(sheet_var)
-    if not sheet_id:
+def _save_to_webhook(kind: str, record: dict[str, Any]) -> bool:
+    """POST the record to the association's Apps Script web app, which appends the row.
+
+    The script answers {"ok": true} only when the row is in the sheet. Anything else (a
+    rejected secret, a 500, a timeout) counts as not saved, because the caller tells the
+    farmer the record was saved and that must never be a guess.
+    """
+    url = _env("RECORDS_WEBHOOK_URL")
+    if not url:
+        return False
+    secret = _env("RECORDS_WEBHOOK_SECRET")
+    try:
+        response = httpx.post(
+            url,
+            json={"secret": secret, "kind": kind, "record": record},
+            timeout=WEBHOOK_TIMEOUT_SECONDS,
+            follow_redirects=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - a timeout is a failed save, not a crash
+        print(f"{kind} webhook failed: {type(exc).__name__}: {exc}", flush=True)
+        return False
+    if response.status_code != 200:
+        print(f"{kind} webhook answered {response.status_code}", flush=True)
         return False
     try:
-        import gspread
-
-        credentials = _service_account_credentials()
-        if credentials is None:
-            return False
-        tab = _env(tab_var, default_tab) or default_tab
-        sheet = gspread.authorize(credentials).open_by_key(sheet_id).worksheet(tab)
-        # The column order matches the header row of each sheet exactly:
-        # registrations: time, name, phone, governorate, land_area_feddan, crops, language
-        # feedback:      time, language, crop, question, answer, verdict, reason
-        if kind == "registration":
-            row = [
-                record.get("created_at", ""),
-                record.get("full_name", ""),
-                record.get("phone", ""),
-                record.get("governorate", ""),
-                record.get("land_area_feddan", ""),
-                record.get("current_crops", ""),
-                record.get("language", ""),
-            ]
-        else:
-            row = [
-                record.get("time", ""),
-                record.get("language", ""),
-                record.get("crop", ""),
-                record.get("question", ""),
-                record.get("answer", ""),
-                record.get("verdict", "wrong"),
-                record.get("reason", ""),
-            ]
-        sheet.append_row(row, value_input_option="RAW")
-        return True
-    except Exception as exc:  # noqa: BLE001 - the dataset may still take the record
-        print(f"{kind} sheet write failed: {type(exc).__name__}: {exc}", flush=True)
+        body = response.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict) or body.get("ok") is not True:
+        print(f"{kind} webhook did not confirm the row: {str(body)[:200]}", flush=True)
         return False
+    return True
 
 
 def _save_to_dataset(kind: str, record: dict[str, Any]) -> bool:
@@ -124,13 +103,12 @@ def _save_to_dataset(kind: str, record: dict[str, Any]) -> bool:
 
 def save(kind: str, record: dict[str, Any]) -> bool:
     """Write the record where it survives a restart. True only if a durable sink took it."""
-    if kind not in SHEET_TABS:
+    if kind not in RECORD_KINDS:
         raise ValueError(f"unknown record kind: {kind}")
-    written = [_save_to_sheet(kind, record), _save_to_dataset(kind, record)]
+    written = [_save_to_webhook(kind, record), _save_to_dataset(kind, record)]
     return any(written)
 
 
 def configured(kind: str) -> bool:
     """Whether this deployment can store that kind of record durably at all."""
-    sheet_var = SHEET_TABS[kind][0]
-    return bool(_env(sheet_var)) or bool(_env("HF_WRITE_TOKEN"))
+    return bool(_env("RECORDS_WEBHOOK_URL")) or bool(_env("HF_WRITE_TOKEN"))
