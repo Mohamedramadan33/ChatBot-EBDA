@@ -377,17 +377,26 @@ def limit_message(reason: str, lang: str) -> str:
 
 
 async def respond(message: str, history: list, session_id: str):
+    """Answer one typed question, showing the question and a working line before the
+    answer exists. A turn can take seconds; without the first yield the page just sits
+    there and the farmer cannot tell a slow answer from a dead one."""
     history = list(history or [])
     text = (message or "").strip()
     if not text:
-        return history, ""
+        yield list(history), ""
+        return
 
     lang = detect_language(text)
     limit_key = key_for("gradio", session_id)
     if not limiter.allow(limit_key):
         history.append({"role": "user", "content": text})
         history.append({"role": "assistant", "content": limit_message("per_minute", lang)})
-        return history, ""
+        yield list(history), ""
+        return
+
+    history.append({"role": "user", "content": text})
+    history.append({"role": "assistant", "content": WORKING_LINE[lang]})
+    yield list(history), ""
 
     try:
         # A model call that never returns used to hold the page open until the Space fell
@@ -403,9 +412,9 @@ async def respond(message: str, history: list, session_id: str):
         )
     except asyncio.TimeoutError:
         print(f"turn timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
-        history.append({"role": "user", "content": text})
-        history.append({"role": "assistant", "content": busy_reply(lang)})
-        return history, ""
+        history[-1] = {"role": "assistant", "content": busy_reply(lang)}
+        yield list(history), ""
+        return
     answer = (turn.get("answer") or "").strip()
 
     # the core appends its demo label in Arabic whatever the answer's language, and the
@@ -428,14 +437,11 @@ async def respond(message: str, history: list, session_id: str):
     suggestions = build_suggestions(
         turn.get("retrieved") or [], language=lang, rag=rag_pipeline, limit=3
     )
-    history.append({"role": "user", "content": text})
-    history.append(
-        {
-            "role": "assistant",
-            "content": answer + actions_html(text, answer, lang) + suggestions_html(suggestions, lang),
-        }
-    )
-    return history, ""
+    history[-1] = {
+        "role": "assistant",
+        "content": answer + actions_html(text, answer, lang) + suggestions_html(suggestions, lang),
+    }
+    yield list(history), ""
 
 
 def switch_language(choice: str):
@@ -554,12 +560,22 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
     if len(written) > 1:
         parts = []
         for index, item in enumerate(written, start=1):
-            sub = await run_advisor_turn(
-                session_id=f"{session_id}-q{index}",
-                user_message=item,
-                channel="web",
-                external_user_id=session_id,
-            )
+            # One question on a photographed sheet must not hold the whole sheet: a slow
+            # sub-question is skipped and the rest still answer.
+            try:
+                sub = await asyncio.wait_for(
+                    run_advisor_turn(
+                        session_id=f"{session_id}-q{index}",
+                        user_message=item,
+                        channel="web",
+                        external_user_id=session_id,
+                    ),
+                    timeout=TURN_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                print(f"sheet question {index} timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
+                parts.append(f"**{item}**\n{busy_reply(detect_language(item))}")
+                continue
             body = (sub.get("answer") or "").strip()
             for label in DEMO_LABEL.values():
                 body = body.replace(label, "").strip()
@@ -569,21 +585,34 @@ async def respond_media(audio_path, image_path, history: list, session_id: str):
         history.append({"role": "assistant", "content": answer})
         return history, None, None
 
-    turn = await run_advisor_turn(
-        session_id=session_id,
-        user_message=question or (written[0] if written else ""),
-        channel="web",
-        external_user_id=session_id,
-        image_base64=image_b64 or None,
-        image_mime=image_mime,
-    )
+    spoken_text = question or (written[0] if written else "")
+    try:
+        turn = await asyncio.wait_for(
+            run_advisor_turn(
+                session_id=session_id,
+                user_message=spoken_text,
+                channel="web",
+                external_user_id=session_id,
+                image_base64=image_b64 or None,
+                image_mime=image_mime,
+            ),
+            timeout=TURN_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        print(f"media turn timed out after {TURN_TIMEOUT_SECONDS}s", flush=True)
+        history.append(
+            {"role": "assistant", "content": busy_reply(detect_language(spoken_text))}
+        )
+        return history, None, None
     answer = (turn.get("answer") or "").strip()
     for label in DEMO_LABEL.values():
         answer = answer.replace(label, "").strip()
     answer = youtube_cards(answer)
-    spoken = question or (written[0] if written else "")
     history.append(
-        {"role": "assistant", "content": answer + actions_html(spoken, answer, detect_language(spoken))}
+        {
+            "role": "assistant",
+            "content": answer + actions_html(spoken_text, answer, detect_language(spoken_text)),
+        }
     )
     return history, None, None
 
@@ -606,6 +635,14 @@ def actions_html(question: str, answer: str, language: str) -> str:
 
 TTS_DIR = Path(tempfile.gettempdir()) / "ebda-tts"
 TURN_TIMEOUT_SECONDS = float(os.environ.get("TURN_TIMEOUT_SECONDS", "45"))
+# How many turns the page works on at once. The free tier allows 15 generation calls a
+# minute and a question costs one or two, so more than a handful at once only queues.
+CHAT_CONCURRENCY = int(os.environ.get("CHAT_CONCURRENCY", "8"))
+WORKING_LINE = {
+    "ar": "⏳ بدوّر في ملفات الجمعية وبجهّز الرد...",
+    "en": "⏳ Searching the association's files and writing the answer...",
+    "de": "⏳ Ich durchsuche die Dateien des Vereins und schreibe die Antwort...",
+}
 FEEDBACK_PATH = Path(os.environ.get("FEEDBACK_PATH", ".local_store/feedback.jsonl"))
 
 
@@ -658,6 +695,47 @@ def _push_feedback(record: dict) -> None:
         print(f"feedback push failed: {type(exc).__name__}: {exc}", flush=True)
 
 
+def _push_feedback_sheet(record: dict) -> bool:
+    """Append one rating to the association's own Google Sheet.
+
+    Off unless the deployment holds the service-account JSON and the sheet id: a missing
+    variable means the sheet is not set up here, and the private dataset still keeps the
+    record. Returns whether the row was written.
+    """
+    credentials = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    sheet_id = os.environ.get("FEEDBACK_SHEET_ID", "").strip()
+    if not credentials or not sheet_id:
+        return False
+    tab = os.environ.get("FEEDBACK_SHEET_TAB", "feedback").strip() or "feedback"
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+
+        # The variable holds the JSON itself, or a path to it when a Space cannot paste it.
+        if credentials.lstrip().startswith("{"):
+            info = json.loads(credentials)
+        else:
+            info = json.loads(Path(credentials).read_text(encoding="utf-8"))
+        creds = Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+        )
+        sheet = gspread.authorize(creds).open_by_key(sheet_id).worksheet(tab)
+        sheet.append_row(
+            [
+                record.get("time", ""),
+                record.get("language", ""),
+                record.get("crop", ""),
+                record.get("question", ""),
+                record.get("answer", ""),
+            ],
+            value_input_option="RAW",
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - the private dataset still holds the record
+        print(f"feedback sheet push failed: {type(exc).__name__}: {exc}", flush=True)
+        return False
+
+
 def flag_answer(question: str, answer: str, language: str) -> str:
     """A farmer said this answer is wrong. Record what was asked and what was answered.
 
@@ -689,11 +767,16 @@ def flag_answer(question: str, answer: str, language: str) -> str:
         print(f"feedback write failed: {type(exc).__name__}: {exc}", flush=True)
         return TEXT[lang]["bad_failed"]
     threading.Thread(target=_push_feedback, args=(record,), daemon=True).start()
+    threading.Thread(target=_push_feedback_sheet, args=(record,), daemon=True).start()
     return TEXT[lang]["bad_done"]
 
 
 def tts_diag() -> str:
-    """Which speech models this key can reach, and what the no-answer reply holds."""
+    """Which speech models this key can reach, and what the no-answer reply holds.
+
+    Internal on purpose: a developer calls this from a shell. Nothing in the running app
+    calls it, and it is not an endpoint on a public page.
+    """
     from python_backend.main import _available_crops, _crop_subjects
 
     names = tts_catalogue()
@@ -968,8 +1051,6 @@ with gr.Blocks(
         fb_language = gr.Textbox()
         fb_status = gr.Textbox()
         fb_fire = gr.Button("flag")
-        diag_out = gr.Textbox()
-        diag_fire = gr.Button("diag")
 
     starter_labels = starter_questions()
     with gr.Row():
@@ -992,10 +1073,11 @@ with gr.Blocks(
 
     tts_fire.click(speak_text, inputs=[tts_text], outputs=[tts_out], api_name="speak")
     fb_fire.click(flag_answer, inputs=[fb_question, fb_answer, fb_language], outputs=[fb_status], api_name="flag_bad")
-    diag_fire.click(tts_diag, inputs=None, outputs=[diag_out], api_name="tts_diag")
 
     for button, text in zip(starters, starter_labels):
         button.click(lambda t=text: t, outputs=textbox).then(respond, inputs=inputs, outputs=outputs)
+
+demo.queue(default_concurrency_limit=CHAT_CONCURRENCY)
 
 if __name__ == "__main__":
     demo.launch(css=CSS, js=JS, head='<meta name="color-scheme" content="light">')

@@ -1,6 +1,7 @@
 """AgriPulse FastAPI application: retrieval-first advisor + verified multi-channel webhooks."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -58,7 +59,7 @@ from .channels import (
     verify_meta_signature,
     verify_meta_webhook,
 )
-from .config import settings
+from .config import GENERATION_FALLBACK_MODELS, settings
 from .external_connectors import sync_isric_soilgrids_profile, sync_open_meteo_ag_weather
 from .flow_engine import evaluate_flow_turn
 from .handoff import (
@@ -378,7 +379,12 @@ class VectorQueryRequest(BaseModel):
 
 def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) -> str:
     """Call Gemini. Any failure falls back to the extractive answer, and the reason is
-    kept in GENERATION_ERROR so the failure is visible rather than papered over."""
+    kept in GENERATION_ERROR so the failure is visible rather than papered over.
+
+    Two limits keep one slow model from holding a turn: each call carries its own
+    http timeout, and the whole loop stops once the turn's generation budget is spent.
+    This is a blocking function; callers on the event loop run it in a worker thread.
+    """
     global GENERATION_ERROR
     if genai_client is None:
         return ""
@@ -388,22 +394,28 @@ def _generate_answer(prompt: str, history: list[Any], image_parts: list[Any]) ->
     # the fallbacks are live flash models the key can actually see (client.models.list()).
     # Measured on a real key: gemini-3.8-flash took ~38 s per answer and returned 503 once;
     # gemini-3.5-flash-lite answered the same question in ~1.1 s with the same citations.
-    candidates = (
-        settings.generation_model,
-        "gemini-3.5-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-    )
+    candidates = (settings.generation_model, *GENERATION_FALLBACK_MODELS)
     system_instruction = ADVISOR_SYSTEM_INSTRUCTION
     if label_enabled():
         system_instruction += DEMO_SYSTEM_NOTE
 
+    call_cap = max(0.1, float(settings.generation_call_timeout_seconds))
+    deadline = time.monotonic() + max(0.0, float(settings.generation_budget_seconds))
     for candidate_model in dict.fromkeys(candidates):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.05:
+            logger.warning("Generation budget spent before trying %s", candidate_model)
+            break
+        # The call gets the smaller of its own cap and what is left of the budget.
+        timeout_ms = int(min(call_cap, remaining) * 1000)
         try:
             response = genai_client.models.generate_content(
                 model=candidate_model,
                 contents=contents,
-                config=types.GenerateContentConfig(system_instruction=system_instruction),
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    http_options=types.HttpOptions(timeout=timeout_ms),
+                ),
             )
             text = (response.text or "").strip()
             if text:
@@ -975,9 +987,15 @@ async def run_advisor_turn(
         except Exception as exc:  # noqa: BLE001 - searching the original is still better
             logger.warning("Translation step failed: %s", exc)
             translated = ""
-        native_hits = rag_pipeline.retrieve(text, top_k=settings.rag_top_k)
+        # Retrieval is CPU work over the local index: off the event loop, so one slow
+        # question cannot freeze every other visitor's page.
+        native_hits = await asyncio.to_thread(
+            rag_pipeline.retrieve, text, top_k=settings.rag_top_k
+        )
         arabic_hits = (
-            rag_pipeline.retrieve(translated, top_k=settings.rag_top_k) if translated else []
+            await asyncio.to_thread(rag_pipeline.retrieve, translated, top_k=settings.rag_top_k)
+            if translated
+            else []
         )
         if translated:
             print(
@@ -988,7 +1006,9 @@ async def run_advisor_turn(
         retrieved = arabic_hits if len(arabic_hits) >= len(native_hits) else native_hits
         search_text = translated or text
     else:
-        retrieved = rag_pipeline.retrieve(search_text or query, top_k=settings.rag_top_k)
+        retrieved = await asyncio.to_thread(
+            rag_pipeline.retrieve, search_text or query, top_k=settings.rag_top_k
+        )
     # The subject the farmer named is decisive: when the crop has nothing on that subject,
     # the answer says so instead of answering from a different subject.
     asked_axes = detect_axes(search_text or text or "")
@@ -1046,7 +1066,7 @@ async def run_advisor_turn(
             asked_axes, language, crop_hint or ", ".join(rag_pipeline.detect_crops(text) or [])
         )
     else:
-        raw_answer = _generate_answer(prompt, history, image_parts)
+        raw_answer = await asyncio.to_thread(_generate_answer, prompt, history, image_parts)
     if not raw_answer:
         if language != "ar" and retrieved and not has_image:
             # The extractive fallback would quote Arabic at a reader who asked in English.

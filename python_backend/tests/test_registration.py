@@ -69,3 +69,27 @@ def test_area_validation(tmp_path):
     store.step("d", "سوهاج")
     assert "رقم بالفدان" in store.step("d", "كبير")["reply"]
     assert "منطقية" in store.step("d", "-4")["reply"]
+
+
+def test_full_registration_in_german(tmp_path):
+    """A German visitor walks the whole flow without a single Arabic sentence."""
+    store = RegistrationStore(db_path=str(tmp_path / "reg_de.db"))
+    started = store.start("de1", channel="widget", external_user_id="de1", language="de")
+    assert "Anmeldung beim Verband" in started["reply"]
+
+    assert "Handynummer" in store.step("de1", "Mohamed Ramadan Ali", language="de")["reply"]
+    assert "Gouvernement" in store.step("de1", "01012345678", language="de")["reply"]
+    assert "Fläche" in store.step("de1", "Gizeh", language="de")["reply"]
+    # A German decimal comma is a number, not a rejected answer.
+    assert "Kulturen" in store.step("de1", "2,5", language="de")["reply"]
+
+    summary = store.step("de1", "Tomaten und Mais", language="de")
+    assert "Ihre Anmeldung" in summary["reply"]
+    assert "2.5 Feddan" in summary["reply"]
+
+    done = store.step("de1", "bestätigen", language="de")
+    assert done["done"] is True
+    assert "Anmeldung gespeichert" in done["reply"]
+    assert done["registration"]["registration_id"] == "BIO-1001"
+    assert done["registration"]["phone"] == "+201012345678"
+    assert done["registration"]["current_crops"] == "Tomaten und Mais"

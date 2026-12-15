@@ -57,6 +57,15 @@ class Settings:
     # Raw BM25 floor for the lexical side. Calibrate with the same script.
     rag_min_lexical_score: float = field(default_factory=lambda: float(_env("RAG_MIN_LEXICAL_SCORE", "3.0")))
 
+    # Generation time budgets, in seconds. A single model call may not outlast the first;
+    # all the model work of one turn may not outlast the second, so a slow model cannot
+    # hold the page open while the fallbacks go untried.
+    generation_call_timeout_seconds: float = field(
+        default_factory=lambda: float(_env("GENERATION_CALL_TIMEOUT_SECONDS", "20"))
+    )
+    generation_budget_seconds: float = field(
+        default_factory=lambda: float(_env("GENERATION_BUDGET_SECONDS", "32"))
+    )
 
     # Meta webhooks. META_APP_SECRET is required for any POST webhook; without it the
     # endpoints refuse traffic rather than trusting unverified payloads.
