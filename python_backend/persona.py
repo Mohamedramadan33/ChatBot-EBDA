@@ -230,24 +230,38 @@ def build_rag_augmented_prompt(
         # reader's language: the model reads the Arabic and writes what it says.
         if language == "en":
             lock = (
-                "LANGUAGE RULE, overrides every other rule about quoting: the records above are in Arabic "
-                "and the reader is not. Read them and write the whole reply in English. Do not copy an "
-                "Arabic sentence into the reply. Keep every number and unit exactly as it is in the record "
-                "(4-5 كجم, 65%, 2-8 أشهر, 3 أيام إلى أسبوعين) — the digits and the unit stay as written. "
-                "Keep variety, product and organism names as they are (جيزة 6 محسن, Bacillus megaterium); "
-                "Latin letters are fine, the name itself must not change. If you are not sure how to render "
-                "a term, write the English word and put the Arabic term in brackets after it."
+                "LANGUAGE RULE, it overrides every rule above about quoting the records.\n"
+                "The records are Arabic and the reader is not. Write the whole reply in English.\n"
+                "- Zero Arabic characters outside brackets. The only thing allowed in Arabic is a variety, "
+                "product or organism name inside brackets, once (e.g. (جيزة 6 محسن)). Never quote an Arabic "
+                "sentence, not even with a translation after it.\n"
+                "- Keep the number itself exactly as the record has it (4-5, 65, 2-8, 1.5-2.5) and translate "
+                "the unit: أيام = days, أشهر = months, أسبوع = week, أسبوعين = two weeks, سم = cm, كجم = kg, "
+                "طن = ton, فدان = feddan, قيراط = qirat, ساعة = hours, لتر = litres.\n"
+                "- Variety, product and organism names stay as they are, written in Latin letters "
+                "(جيزة 6 محسن = Giza 6 Mohassan, جيزة أحمر = Giza Red), with the Arabic in brackets once if "
+                "it helps.\n"
+                "- When the records name varieties, list every one of them by name. Never say the records do "
+                "not name them when they do.\n"
+                "- If you are unsure how to say something, write its meaning in English. Never paste the "
+                "Arabic sentence instead."
             )
         else:
             lock = (
-                "SPRACHREGEL, gilt vor jeder anderen Regel zum Zitieren: Die Aufzeichnungen oben sind "
-                "arabisch, der Leser nicht. Lies sie und schreibe die ganze Antwort auf Deutsch. Übernimm "
-                "keinen arabischen Satz in die Antwort. Zahlen und Einheiten bleiben genau wie in der "
-                "Aufzeichnung (4-5 كجم, 65%, 2-8 أشهر, 3 أيام إلى أسبوعين) — Ziffern und Einheit bleiben "
-                "unverändert. Sorten-, Produkt- und Organismennamen bleiben wie sie sind (جيزة 6 محسن, "
-                "Bacillus megaterium); lateinische Buchstaben sind in Ordnung, der Name selbst darf sich "
-                "nicht ändern. Wenn du einen Fachbegriff nicht sicher übersetzen kannst, schreibe das "
-                "deutsche Wort und den arabischen Begriff in Klammern dahinter."
+                "SPRACHREGEL, sie steht über jeder Regel oben zum Zitieren der Aufzeichnungen.\n"
+                "Die Aufzeichnungen sind arabisch, der Leser nicht. Schreibe die ganze Antwort auf Deutsch.\n"
+                "- Null arabische Zeichen außerhalb von Klammern. Erlaubt ist nur ein Sorten-, Produkt- oder "
+                "Organismenname in Klammern, einmal (z. B. (جيزة 6 محسن)). Zitiere niemals einen arabischen "
+                "Satz, auch nicht mit Übersetzung dahinter.\n"
+                "- Die Zahl bleibt genau wie in der Aufzeichnung (4-5, 65, 2-8, 1.5-2.5), die Einheit wird "
+                "übersetzt: أيام = Tage, أشهر = Monate, أسبوع = Woche, أسبوعين = zwei Wochen, سم = cm, "
+                "كجم = kg, طن = Tonne, فدان = Feddan, قيراط = Qirat, ساعة = Stunden, لتر = Liter.\n"
+                "- Sorten-, Produkt- und Organismennamen bleiben wie sie sind, in lateinischen Buchstaben "
+                "(جيزة 6 محسن = Giza 6 Mohassan), den arabischen Namen einmal in Klammern wenn es hilft.\n"
+                "- Wenn die Aufzeichnungen Sorten nennen, zähle sie alle mit Namen auf. Sage nie, die "
+                "Aufzeichnungen nennen keine, wenn sie welche nennen.\n"
+                "- Wenn du etwas nicht sicher formulieren kannst, schreibe die Bedeutung auf Deutsch. Setze "
+                "niemals den arabischen Satz ein."
             )
         final_instruction = final_instruction + "\n\n" + lock
 

@@ -46,6 +46,7 @@ from python_backend.corpus_sync import sync as sync_corpus
 from python_backend.i18n import DEMO_LABEL, label_enabled
 from python_backend.rate_limit import key_for, limiter
 from python_backend.main import rag_pipeline, run_advisor_turn
+from python_backend.answer_format import strip_arabic_outside_brackets
 from python_backend.tts import speak_wav, tts_catalogue
 
 # The corpus is not in this repository: it is pulled from the private dataset at startup.
@@ -108,6 +109,17 @@ GERMAN_HINTS = {
     "der", "die", "das", "und", "wie", "was", "für", "ist", "ich", "kann", "mein",
     "mit", "von", "nicht", "bei", "oder", "eine", "einen", "dem", "den", "zu", "im",
     "auf", "welche", "wann", "soll", "muss", "brauche", "bekämpfen", "düngen",
+    # A short question like "Welche Zwiebelsorten gibt es?" is German and nothing else;
+    # counting only the function words used to read it as English and answer in English.
+    "gibt", "es", "warum", "welcher", "welches", "sorten", "sorte", "anbau", "ernte",
+    "lagern", "lagerung", "pflanzen", "pflanze", "säen", "saatgut", "unkraut", "schädlinge",
+    "krankheit", "bewässern", "bewässerung", "düngung", "boden", "ziele", "sind", "wird",
+    "werden", "haben", "hat", "sie", "wir", "man", "auch", "noch", "mehr", "viel", "wenn",
+}
+ENGLISH_HINTS = {
+    "the", "is", "are", "do", "does", "how", "when", "what", "which", "why", "i", "my",
+    "for", "of", "to", "and", "with", "can", "should", "much", "many", "need", "plant",
+    "store", "harvest", "soil", "water", "seeds", "varieties", "fertiliser", "fertilizer",
 }
 
 TEXT = {
@@ -341,7 +353,11 @@ def detect_language(text: str) -> str:
     if re.search(r"[äöüß]", low):
         return "de"
     words = re.findall(r"[a-zäöüß]+", low)
-    if sum(1 for w in words if w in GERMAN_HINTS) >= 2:
+    german = sum(1 for w in words if w in GERMAN_HINTS)
+    english = sum(1 for w in words if w in ENGLISH_HINTS)
+    if german > english and german >= 1:
+        return "de"
+    if german >= 2 and german == english:
         return "de"
     return "en"
 
@@ -383,6 +399,10 @@ async def respond(message: str, history: list, session_id: str):
     # the other languages here: the answer arrives in the language of the question and
     # closes with the engineer line when it applies.
 
+    if lang != "ar":
+        # A reply for an English or German reader carries no Arabic sentence; a variety name
+        # in brackets is the only exception, and it survives this pass.
+        answer = strip_arabic_outside_brackets(answer)
     answer = youtube_cards(answer)
     log_sources(session_id, text, lang, turn.get("retrieved") or [])
 

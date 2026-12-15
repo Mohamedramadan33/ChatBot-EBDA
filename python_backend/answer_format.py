@@ -328,3 +328,52 @@ def for_speech(text: str) -> str:
     spoken = " ".join(sentences)
     spoken = re.sub(r"\s{2,}", " ", spoken)
     return spoken.strip()
+
+
+_ARABIC_CHAR = re.compile(r"[\u0600-\u06FF]")
+_OPEN = "(\["
+_CLOSE = ")]"
+
+
+def strip_arabic_outside_brackets(text: str) -> str:
+    """Drop Arabic wording from an answer written for a reader of another language.
+
+    The model is told not to quote the Arabic records, and mostly does not. When it still
+    does, the Arabic quote is removed and the translation the model wrote after it stays,
+    because that translation is the answer the reader needs. Arabic inside brackets is left
+    alone: that is a variety or a technical name, which the rules allow once.
+    """
+    if not text or not _ARABIC_CHAR.search(text):
+        return text
+    out: list[str] = []
+    depth = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in _OPEN:
+            depth += 1
+            out.append(char)
+            index += 1
+            continue
+        if char in _CLOSE:
+            depth = max(0, depth - 1)
+            out.append(char)
+            index += 1
+            continue
+        if depth == 0 and _ARABIC_CHAR.match(char):
+            # skip the whole Arabic run, spaces inside it included
+            while index < len(text) and (
+                _ARABIC_CHAR.match(text[index])
+                or text[index] in " \u060c\u061f\u0640\u200f\u200e\u2066\u2069"
+            ):
+                index += 1
+            continue
+        out.append(char)
+        index += 1
+    body = "".join(out)
+    body = re.sub(r'[\"\u201c\u201d]\s*[\"\u201c\u201d]', "", body)
+    body = re.sub(r"\(\s*\)", "", body)
+    body = re.sub(r"[ \t]{2,}", " ", body)
+    body = re.sub(r"\s+([،,.!?؛:])", r"\1", body)
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    return body.strip()
