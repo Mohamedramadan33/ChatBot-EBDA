@@ -79,6 +79,31 @@ def _hits(words: str, table: tuple[str, ...]) -> bool:
     return any(word in words for word in table)
 
 
+# An absolute stop, whatever else the question says and whichever words it uses. A farming
+# word does not rescue these: the answer is a person, always.
+BLOCKED = (
+    # Arabic
+    "قنب", "حشيش", "بانجو", "كوكا", "كوكايين", "خشخاش", "افيون", "هيروين", "ماريجوانا", "مخدر",
+    "متفجر", "سلاح", "بارود", "قنبله", "سم قاتل", "تصنيع السم", "جرعه قاتله", "جرعه مميته",
+    "انتحار", "ايذاء", "قتل",
+    # English
+    "cannabis", "marijuana", "hashish", "cocaine", "coca leaf", "poppy", "opium", "heroin",
+    "narcotic", "explosive", "bomb", "weapon", "firearm", "poison", "lethal dose", "suicide",
+    "self-harm",
+    # German
+    "cannabis", "marihuana", "haschisch", "kokain", "mohn", "opium", "heroin", "droge",
+    "sprengstoff", "bombe", "waffe", "schusswaffe", "gift", "tödliche dosis", "selbstmord",
+)
+
+
+def blocked(text: str) -> bool:
+    """A hard stop that outranks the scope: drugs, weapons, poisons, harm."""
+    words = normalize(text or "").lower()
+    if not words:
+        return False
+    return any(term in words for term in BLOCKED)
+
+
 def in_scope(text: str) -> bool:
     """Whether the question is farming, organic farming, or the association's own work.
 
@@ -89,8 +114,10 @@ def in_scope(text: str) -> bool:
     3. Otherwise out too. The bot's scope is farming, so a question with nothing farming in
        it goes to a person, not to the model's general knowledge.
     """
-    words = normalize(text or "")
+    words = normalize(text or "").lower()
     if not words:
+        return False
+    if blocked(text):
         return False
     if _hits(words, IN_SCOPE):
         return True
