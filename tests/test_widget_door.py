@@ -19,6 +19,8 @@ def page_and_widget_door():
     import app as web
     from fastapi.testclient import TestClient
 
+    # The Space mounts the door right after launch() builds the app; this is the same call.
+    assert web.mount_widget_door(), "the widget door has to mount on the page's own app"
     # No lifespan: retrieval and generation are stubbed in each test.
     return engine, web, TestClient(web.demo.app)
 
