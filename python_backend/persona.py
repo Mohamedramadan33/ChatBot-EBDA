@@ -1,7 +1,7 @@
 """Expert Agricultural & Business Analytics Advisor Persona (Arabic, Direct, Grounded, 100% Organic)."""
 import re
 from typing import Any
-from .i18n import ANSWER_INSTRUCTION, LANGUAGE_NAME, add_demo_label
+from .i18n import ANSWER_INSTRUCTION, LANGUAGE_NAME, add_demo_label, detect_language
 
 
 # The public demo runs on synthetic files. Without this line the model calls them the
@@ -100,7 +100,9 @@ def _format_core(
     raw_text: str,
     channel: str = "widget",
     has_interactive_choices: bool = False,
+    language: str = "ar",
 ) -> str:
+    from .i18n import t
     trimmed = (raw_text or "").strip()
     if not trimmed or trimmed == "تفضل بكتابة سؤالك":
         return trimmed
@@ -124,7 +126,7 @@ def _format_core(
             if wa.count("*") % 2 == 1:
                 wa += "*"
             if has_interactive_choices:
-                wa += "\n\n_للمزيد من التفاصيل اختر من القائمة بالأسفل._"
+                wa += f"\n\n_{t('list_more', language)}_"
         return wa
 
     if channel == "messenger":
@@ -140,7 +142,7 @@ def _format_core(
         if len(fb) > 1920:
             head = fb[:1840]
             cut_idx = head.rfind("\n")
-            fb = (head[:cut_idx] if cut_idx > 200 else head).strip() + "\n\nاختر من الأزرار بالأسفل للمتابعة."
+            fb = (head[:cut_idx] if cut_idx > 200 else head).strip() + f"\n\n{t('buttons_more', language)}"
         return fb
 
     return re.sub(r"\n{3,}", "\n\n", trimmed).strip()
@@ -174,7 +176,12 @@ def format_message_for_channel(
     The label's language comes from the text itself when the caller does not say, so a
     German answer gets the German label without every call site having to pass it.
     """
-    formatted = _format_core(raw_text, channel=channel, has_interactive_choices=has_interactive_choices)
+    formatted = _format_core(
+        raw_text,
+        channel=channel,
+        has_interactive_choices=has_interactive_choices,
+        language=language or detect_language(raw_text),
+    )
     return add_demo_label(formatted, language=language)
 
 

@@ -42,6 +42,7 @@ except ImportError:  # a plain CPU container, where the check does not exist
     pass
 
 from python_backend.answers import busy_reply, youtube_cards
+from python_backend.suggestions import build_suggestions
 from python_backend.corpus_sync import sync as sync_corpus
 from python_backend.i18n import DEMO_LABEL, label_enabled
 from python_backend.rate_limit import key_for, limiter
@@ -324,6 +325,13 @@ footer[aria-label="Gradio footer navigation"] a{color:#14512f !important;text-de
 .ebda-btn:hover{background:#eef6f1 !important;border-color:#a9cdb8 !important;}
 .ebda-btn[disabled]{opacity:.65 !important;cursor:default !important;}
 @media (max-width:420px){.ebda-btn{font-size:12px !important;padding:5px 11px !important;}}
+.ebda-suggestions{display:flex;flex-direction:column;gap:6px;margin-top:9px;padding-top:8px;
+  border-top:1px dashed #e6eee8;}
+.ebda-sug-title{font-size:12px;color:#4b5b52;font-weight:600;}
+.ebda-sug{font-family:inherit !important;font-size:12.5px !important;text-align:start;
+  background:#f7fbf8 !important;color:#14512f !important;border:1px solid #dce7df !important;
+  border-radius:10px !important;padding:7px 11px !important;cursor:pointer;line-height:1.5 !important;}
+.ebda-sug:hover{background:#eef6f1 !important;border-color:#a9cdb8 !important;}
 
 .progress-text{font-family:inherit !important;color:#14512f !important;font-size:12px !important;}
 .eta-bar{background:linear-gradient(90deg,#1f6f43,#5aa87c) !important;height:3px !important;border-radius:3px !important;}
@@ -417,8 +425,16 @@ async def respond(message: str, history: list, session_id: str):
     answer = youtube_cards(answer)
     log_sources(session_id, text, lang, turn.get("retrieved") or [])
 
+    suggestions = build_suggestions(
+        turn.get("retrieved") or [], language=lang, rag=rag_pipeline, limit=3
+    )
     history.append({"role": "user", "content": text})
-    history.append({"role": "assistant", "content": answer + actions_html(text, answer, lang)})
+    history.append(
+        {
+            "role": "assistant",
+            "content": answer + actions_html(text, answer, lang) + suggestions_html(suggestions, lang),
+        }
+    )
     return history, ""
 
 
@@ -794,6 +810,21 @@ JS = """
         bad.addEventListener("click", (event) => { event.preventDefault(); window.ebdaFlag(bad); });
       }
     });
+    document.querySelectorAll(".ebda-sug").forEach((sug) => {
+      if (sug.dataset.wired) return;
+      sug.dataset.wired = "1";
+      // A suggestion is the next question: it goes into the box and is sent.
+      sug.addEventListener("click", (event) => {
+        event.preventDefault();
+        const box = document.querySelector("#ask textarea");
+        const send = document.querySelector("#sendbtn");
+        if (!box || !send) return;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+        setter.call(box, sug.textContent || "");
+        box.dispatchEvent(new Event("input", {bubbles: true}));
+        send.click();
+      });
+    });
   };
 
   new MutationObserver(wire).observe(document.body, {childList: true, subtree: true});
@@ -802,6 +833,59 @@ JS = """
   return [];
 }
 """
+
+
+SUGGESTION_TITLE = {
+    "ar": "تحب تسأل كمان؟",
+    "en": "Ask next",
+    "de": "Als Nächstes fragen",
+}
+
+
+def suggestions_html(questions: list[str], language: str) -> str:
+    """Up to three next questions, under the two buttons and never above them.
+
+    The two buttons belong to the answer above them; the suggestions open the next step, so
+    they sit underneath. More than three would fill a phone screen.
+    """
+    picked = [question for question in (questions or []) if question][:3]
+    if not picked:
+        return ""
+    title = SUGGESTION_TITLE.get(language, SUGGESTION_TITLE["ar"])
+    buttons = "".join(
+        f'<button class="ebda-sug" type="button">{html.escape(question)}</button>'
+        for question in picked
+    )
+    return (
+        f'\n\n<div class="ebda-suggestions"><div class="ebda-sug-title">{html.escape(title)}</div>'
+        f"{buttons}</div>"
+    )
+
+
+def starter_questions(limit: int = 3) -> list[str]:
+    """The page's example questions, taken from the evaluation set and only the ones the
+    files can actually answer: an example that fails is worse than no example."""
+    try:
+        path = ROOT / "python_backend" / "eval" / "questions.jsonl"
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        crops = {str(chunk.get("crop") or "").strip() for chunk in rag_pipeline.chunks}
+        picked: list[str] = []
+        for row in rows:
+            if row.get("type") != "answerable":
+                continue
+            question = str(row.get("question") or "").strip()
+            if not question or question in picked:
+                continue
+            if str(row.get("expected_crop") or "").strip() in crops:
+                picked.append(question)
+            if len(picked) == limit:
+                break
+        if picked:
+            return picked
+    except Exception as exc:  # noqa: BLE001 - the page must still open without examples
+        print(f"starter questions failed: {type(exc).__name__}: {exc}", flush=True)
+    return [question for _language, question in STARTERS]
+
 
 with gr.Blocks(
     title="Organic farming advisor",
@@ -887,10 +971,11 @@ with gr.Blocks(
         diag_out = gr.Textbox()
         diag_fire = gr.Button("diag")
 
+    starter_labels = starter_questions()
     with gr.Row():
         starters = [
             gr.Button(label, size="sm", variant="secondary", elem_classes=["starter"])
-            for _, label in STARTERS
+            for label in starter_labels
         ]
 
     language.change(switch_language, inputs=[language], outputs=[direction, textbox, note, send])
@@ -909,7 +994,7 @@ with gr.Blocks(
     fb_fire.click(flag_answer, inputs=[fb_question, fb_answer, fb_language], outputs=[fb_status], api_name="flag_bad")
     diag_fire.click(tts_diag, inputs=None, outputs=[diag_out], api_name="tts_diag")
 
-    for button, (_, text) in zip(starters, STARTERS):
+    for button, text in zip(starters, starter_labels):
         button.click(lambda t=text: t, outputs=textbox).then(respond, inputs=inputs, outputs=outputs)
 
 if __name__ == "__main__":
