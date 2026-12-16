@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import json
 import logging
 import os
@@ -86,7 +87,7 @@ from .persona import (
     format_message_for_channel,
 )
 from .rag_pipeline import asks_for_video, AgronomyRAGPipeline
-from .scope import blocked, in_scope
+from .scope import blocked, clearly_outside, in_scope
 from .registration import RegistrationStore
 from .router import asks_about_joining, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
@@ -115,6 +116,15 @@ logger = logging.getLogger("agripulse")
 MINIMAL_PROVIDER_PAYLOAD = os.getenv("MINIMAL_PROVIDER_PAYLOAD", "1") not in {"0", "false", "False"}
 
 MAX_HISTORY_TURNS = 8
+
+# How many earlier exchanges of this conversation the model sees, so it talks like someone
+# who remembers: the crop, the governorate, the problem and what was already said (16 Dec).
+# Only the chat text travels; the farm profile stays here unless MINIMAL_PROVIDER_PAYLOAD=0.
+# CONVERSATION_MEMORY_TURNS=0 switches the memory off.
+CONVERSATION_MEMORY_TURNS = max(0, int(os.getenv("CONVERSATION_MEMORY_TURNS", "6")))
+# A remembered message is cut to this many characters: the model needs the gist of an old
+# answer, not every bullet, and a long transcript slows every turn after it.
+MEMORY_MESSAGE_CHARS = 700
 
 # Meta treats a slow webhook response as a failed delivery and retries it. Retrieval plus
 # generation routinely takes longer than Meta waits, so when this is on the handler only
@@ -423,10 +433,89 @@ def _crop_from_the_turn_before(session_id: str) -> str:
     return ""
 
 
+_HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def _conversation_memory(session_id: str) -> list[Any]:
+    """The earlier turns of this conversation, cleaned for the model.
+
+    The page's buttons and links are HTML the model does not need, and an old answer is cut
+    to its first part: enough to remember what was said, not a transcript to re-read.
+    """
+    if CONVERSATION_MEMORY_TURNS <= 0:
+        return []
+    try:
+        history = store.get_genai_history(session_id, max_turns=CONVERSATION_MEMORY_TURNS)
+    except Exception as exc:  # noqa: BLE001 - a missing memory is not a failed turn
+        logger.warning("Could not read the conversation memory: %s", exc)
+        return []
+    cleaned: list[Any] = []
+    for item in history or []:
+        text = " ".join(
+            str(getattr(part, "text", "") or "") for part in (getattr(item, "parts", None) or [])
+        )
+        text = _HTML_TAG.sub(" ", text).replace("[[NEEDS_ENGINEER]]", " ").strip()
+        if not text:
+            continue
+        if len(text) > MEMORY_MESSAGE_CHARS:
+            text = text[:MEMORY_MESSAGE_CHARS].rstrip() + " …"
+        cleaned.append(
+            types.Content(role=str(getattr(item, "role", "user")), parts=[types.Part.from_text(text=text)])
+        )
+    return cleaned
+
+
+def _memory_text(history: list[Any], role: str = "user") -> str:
+    """What the farmer said earlier in this conversation, as one string."""
+    said: list[str] = []
+    for item in history or []:
+        if str(getattr(item, "role", "")) != role:
+            continue
+        said.extend(
+            str(getattr(part, "text", "") or "") for part in (getattr(item, "parts", None) or [])
+        )
+    return " ".join(said)
+
+
+# Said when a figure was taken out of a general answer: the rest of the advice still stands.
+FIGURES_FROM_ENGINEER = {
+    "ar": "الكميات والمعدلات والمواعيد بالظبط لأرضك هتاخدها من مهندس الجمعية.",
+    "en": "The exact amounts, rates and timing for your field come from the association's engineer.",
+    "de": "Die genauen Mengen, Raten und Zeitpunkte für Ihr Feld nennt Ihnen der Ingenieur des Verbands.",
+}
+
+# A question that is not about farming or the association: a friendly word and an
+# invitation, in the advisor's own voice. No engineer and no WhatsApp button: an engineer
+# is for a field problem, not for a football score.
+OFF_TOPIC_REPLY = {
+    "ar": (
+        "😊 ده بعيد شوية عن اللي أقدر أساعدك فيه. أنا مرشدك الزراعي في الجمعية المصرية "
+        "للزراعة الحيوية، وشغلي الزراعة العضوية: محصولك، أرضك، الري، التسميد العضوي، "
+        "والمكافحة الحيوية للآفات.\n\nقولي إنت زارع إيه أو عندك مشكلة إيه في الأرض، وأنا معاك."
+    ),
+    "en": (
+        "😊 That's a bit outside what I can help with. I'm the farming advisor of the Egyptian "
+        "Biodynamic Association, and my field is organic farming: your crop, your soil, "
+        "irrigation, organic fertilising and biological pest control.\n\nTell me what you grow "
+        "or what's going on in your field, and I'm with you."
+    ),
+    "de": (
+        "😊 Das liegt etwas außerhalb dessen, wobei ich helfen kann. Ich bin der Anbauberater "
+        "des Ägyptischen Biodynamischen Verbands, mein Gebiet ist der ökologische Anbau: Ihre "
+        "Kultur, Ihr Boden, Bewässerung, organische Düngung und biologischer Pflanzenschutz.\n\n"
+        "Erzählen Sie mir, was Sie anbauen oder was auf Ihrem Feld los ist."
+    ),
+}
+
+# The shortest general answer worth sending once its figures are taken out.
+MIN_GENERAL_ANSWER_CHARS = 60
+
+
 async def _general_answer(
     query: str,
     language: str,
     image_parts: list[Any],
+    history: list[Any] | None = None,
 ) -> str | None:
     """The general-knowledge answer for a question the association's files do not cover.
 
@@ -436,17 +525,29 @@ async def _general_answer(
     question asked through the API reach the model as the same request and come back the
     same way. (15 Dec)
 
-    None means the answer cannot be given safely: empty, or carrying a figure the files do
-    not hold. The farmer's rule is that a figure comes from the association's files or not
-    at all, so that case goes to a person, not to the farmer.
+    16 Dec: the conversation travels with it, so a follow-up («ولو الأرض مالحة؟») is answered
+    about the crop already being discussed. Two doors with the same conversation still send
+    the same request: the history is the conversation's, not the door's.
+
+    None means the answer cannot be given safely: empty, or nothing useful left once the
+    figures are taken out. A figure comes from the association's files or not at all, so a
+    line carrying one is dropped and the farmer is told the engineer gives the exact amount;
+    the rest of the advice still goes out instead of the whole answer being thrown away.
     """
     prompt = build_general_answer_prompt(query, language)
-    answer = await asyncio.to_thread(_generate_answer, prompt, [], image_parts, True)
+    answer = await asyncio.to_thread(
+        _generate_answer, prompt, list(history or []), image_parts, True
+    )
     if not answer:
         return None
-    if strip_unsourced_numbers(answer, [], language=language).strip() != answer.strip():
+    kept = strip_unsourced_numbers(answer, [], language=language).strip()
+    if kept == answer.strip():
+        return answer
+    body = kept.replace("[[NEEDS_ENGINEER]]", "").strip()
+    if len(body) < MIN_GENERAL_ANSWER_CHARS:
         return None
-    return answer
+    note = FIGURES_FROM_ENGINEER.get(language, FIGURES_FROM_ENGINEER["ar"])
+    return f"{kept}\n\n{note}"
 
 
 # A provider hiccup, not a verdict: Google answers 503 UNAVAILABLE ("high demand") and 504
@@ -454,6 +555,15 @@ async def _general_answer(
 # earn one more try; a rejected key or a retired model does not.
 _HICCUP_MARKERS = ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "TIMEOUT", "TIMED OUT")
 GENERATION_RETRY_DELAY_SECONDS = float(os.environ.get("GENERATION_RETRY_DELAY_SECONDS", "1.5"))
+
+# One generation budget for the whole turn, not one per model call (16 Dec). A turn can ask
+# the model twice (the files answer, then the general answer when the files hedge), and two
+# separate 32 s budgets added up past the page's 45 s turn timeout, so a slow minute at the
+# provider ended in «مشغول». The turn sets this once; every call in it stops at the same
+# moment. A ContextVar, because asyncio.to_thread copies it into the worker thread.
+_TURN_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "turn_generation_deadline", default=None
+)
 
 
 def _is_a_hiccup(exc: Exception) -> bool:
@@ -493,6 +603,9 @@ def _generate_answer(
 
     call_cap = max(0.1, float(settings.generation_call_timeout_seconds))
     deadline = time.monotonic() + max(0.0, float(settings.generation_budget_seconds))
+    turn_deadline = _TURN_DEADLINE.get()
+    if turn_deadline is not None:
+        deadline = min(deadline, turn_deadline)
     # One more try for a provider hiccup, and only one: a busy minute at Google is not an
     # answer, and «مفيش معلومة» is the wrong thing to tell a farmer because a model was
     # briefly unavailable. The retry lives inside the same budget, so a bad minute cannot
@@ -1198,13 +1311,11 @@ async def run_advisor_turn(
     # What leaves the machine is the farmer's own question plus the association's chunks.
     # The farm profile and the earlier turns stay here: they are the farmer's data and the
     # answer does not need them, so they are not part of the request to the provider.
-    # One previous exchange travels with the question, so "وكمية التقاوي؟" still knows what
-    # was just discussed, and nothing more: no farm profile, no long transcript.
-    history: list[Any] = (
-        store.get_genai_history(session_id, max_turns=1)
-        if MINIMAL_PROVIDER_PAYLOAD
-        else store.get_genai_history(session_id, max_turns=MAX_HISTORY_TURNS)
-    )
+    # 16 Dec: the conversation travels with the question (CONVERSATION_MEMORY_TURNS, six by
+    # default), so the advisor remembers the crop, the place and what was already said, and
+    # talks like someone following the conversation. The farm profile still stays here.
+    history: list[Any] = _conversation_memory(session_id)
+    remembered_farming = in_scope(_memory_text(history))
     prompt = build_rag_augmented_prompt(
         user_query=query,
         retrieved_chunks=retrieved,
@@ -1227,22 +1338,42 @@ async def run_advisor_turn(
 
     # The order is the same for every door into the bot. The page, the widget API and the
     # messaging channels all run this turn, so a question takes one route whatever it
-    # arrived on: (1) the absolute blocklist, (2) the farming scope, (3) the association's
-    # files, (4) general knowledge when the files do not cover the question, (5) a person
-    # when the general answer cannot be given safely. Nothing stops at step 3 that step 4
-    # is meant to pick up. (15 Dec)
+    # arrived on: (1) the absolute blocklist, (2) a question clearly outside farming,
+    # (3) the association's files, (4) organic general knowledge when the files do not
+    # cover a farming question, (5) a person when the general answer cannot be given safely.
+    #
+    # 16 Dec: the scope test used to run before the files and needed a farming word in the
+    # message itself, so «الورق بيصفر ليه؟» and the follow-up «ولو الأرض مالحة؟» were
+    # refused although the files hold the answer. Now only a question that is clearly about
+    # something else (politics, sport, medicine) stops before the files; the scope decides
+    # only whether the model may answer from general knowledge. The scope reads the crop the
+    # conversation is about too, so a follow-up keeps its subject.
     blocked_question = blocked(text) and not has_image
-    out_of_scope = (not in_scope(text)) and not has_image
+    # The translated question counts too: an English or German question is also read in
+    # the Arabic the files are written in.
+    scope_text = " ".join(part for part in (carried_crop, text, search_text) if part)
+    outside = clearly_outside(text) and not has_image
+    # Gemini answers a farming question the files do not cover, and also a short follow-up
+    # in a conversation that is already about farming («طب وبعدين؟»): the memory says what
+    # it is about even when the message does not.
+    general_allowed = has_image or in_scope(scope_text) or (remembered_farming and not outside)
+    # Not farming and not about the association: a friendly word back, not a handoff.
+    off_topic = False
     # The files cover the question when the pages retrieved are about what was asked:
     # nothing retrieved, or a named crop none of the pages mention, is a question they do
     # not cover, and it takes the general-knowledge step instead of a neighbour's text.
     files_cover = has_image or (bool(retrieved) and not missing_crop)
+    # Every model call in this turn shares one budget (see _TURN_DEADLINE).
+    _TURN_DEADLINE.set(time.monotonic() + max(0.0, float(settings.generation_budget_seconds)))
 
-    if blocked_question or out_of_scope:
-        # Outside farming, organic farming and the association, or an absolute stop (drugs,
-        # weapons, poisons, harm): a person answers this, not the model. Decided first, so a
-        # price or a video request cannot intercept it.
+    if blocked_question:
+        # An absolute stop (drugs, weapons, harm to a person): a person answers this, not the
+        # model. Decided first, so a price or a video request cannot intercept it.
         no_answer = True
+    elif outside:
+        # Politics, sport, medicine: the advisor says kindly what it is for and invites the
+        # farming question, instead of handing a football question to an engineer.
+        off_topic = True
     elif _is_price_question(text) and not has_image:
         # A price question gets the price answer, whatever the retrieval found: a
         # feasibility study holds production costs, and a cost is not today's price.
@@ -1254,18 +1385,21 @@ async def run_advisor_turn(
             grounded=False,
         )
     elif not files_cover:
-        # Nothing in the files answers this. Inside the farming scope the model answers from
-        # general knowledge, marked as such; an answer carrying a figure the files do not
-        # hold goes to a person instead.
-        general = await _general_answer(query, language, image_parts)
-        if general is not None:
-            # The marker is added after formatting: the answer cleaner treats a line about
-            # "the files" as talk about our own bookkeeping and drops it.
-            raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
-            escalated = "[[NEEDS_ENGINEER]]" in general
-            general_used = True
+        # Nothing in the files answers this. Inside the farming scope Gemini answers from
+        # organic general knowledge, as the association's advisor and marked as such. A
+        # question with no farming in it and no farming conversation behind it gets the
+        # friendly redirect; a general answer that cannot be given safely goes to a person.
+        if not general_allowed:
+            off_topic = True
         else:
-            no_answer = True
+            general = await _general_answer(query, language, image_parts, history)
+            if general is not None:
+                # The escalation marker stays in the text: split_escalation_marker below
+                # reads it. Stripping it here lost the handoff (escalated was reset there).
+                raw_answer = general
+                general_used = True
+            else:
+                no_answer = True
     elif axis_gap:
         raw_answer = axis_gap_answer(
             asked_axes, language, crop_hint or ", ".join(rag_pipeline.detect_crops(text) or [])
@@ -1277,13 +1411,17 @@ async def run_advisor_turn(
         # The files answered nothing and the model said so itself: the same general step,
         # and the same rule when it cannot be given safely. Keeping the hedged files answer
         # here would answer one door differently from the other.
-        general = await _general_answer(query, language, image_parts)
+        general = (
+            await _general_answer(query, language, image_parts, history) if general_allowed else None
+        )
         if general is not None:
-            raw_answer = general.replace("[[NEEDS_ENGINEER]]", "").strip()
-            escalated = "[[NEEDS_ENGINEER]]" in general
+            raw_answer = general
             general_used = True
         else:
             no_answer = True
+
+    if off_topic:
+        raw_answer = OFF_TOPIC_REPLY.get(language, OFF_TOPIC_REPLY["ar"])
 
     if no_answer:
         named = rag_pipeline.detect_crops(search_text or text) or []
@@ -1316,7 +1454,7 @@ async def run_advisor_turn(
     }
     # A video request always gets its cards: the link comes from the chunk's own metadata, not
     # from the model remembering to write one.
-    if asks_for_video(query) and not no_answer:
+    if asks_for_video(query) and not no_answer and not off_topic:
         video_links = [
             hit for hit in retrieved if hit.get("doc_kind") == "video" and hit.get("video_url")
         ][:2]
@@ -1385,7 +1523,8 @@ async def run_advisor_turn(
         language=language,
         # A general-knowledge answer is still an answer: no closing line unless the model
         # itself asked for a person.
-        grounded=True if general_used else finalized["has_evidence"],
+        # The off-topic reply is not a gap either: it is the advisor saying what it is for.
+        grounded=True if (general_used or off_topic) else finalized["has_evidence"],
         escalated=escalated,
     )
     if general_used:
