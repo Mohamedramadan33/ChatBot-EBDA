@@ -74,11 +74,14 @@ def test_a_farming_question_the_files_do_not_hold_is_answered_and_marked(monkeyp
     assert "معنديش معلومة" not in answer
 
 
-def test_an_out_of_scope_question_gets_the_engineer_not_the_model(monkeypatch):
+def test_an_out_of_scope_question_gets_a_friendly_redirect_not_the_model(monkeypatch):
+    # 16 Dec: a football or politics question is not a field problem, so it gets the
+    # advisor's friendly word and an invitation, not the engineer's number.
     answer = _turn(monkeypatch, "مين رئيس مصر؟", "الرئيس الحالي هو فلان.")
-    assert "معنديش معلومة" in answer
-    assert "كلم المهندس المختص" in answer
+    assert "مرشدك الزراعي" in answer
     assert "فلان" not in answer
+    assert "كلم المهندس المختص" not in answer
+    assert "wa.me/" not in answer
 
 
 def test_a_general_answer_with_a_figure_is_replaced_by_the_engineer(monkeypatch):
