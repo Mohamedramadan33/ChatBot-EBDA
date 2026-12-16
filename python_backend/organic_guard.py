@@ -149,6 +149,66 @@ BANNED_INPUTS: tuple[BannedInput, ...] = (
         ("فوسفين", "الفوسفين", "تبخير بالفوسفين", "phosphine", "phosphin"),
         "phosphine fumigant",
     ),
+    # The inputs Egyptian farmers name most often in a question (16 Dec). The model tends to
+    # echo the name it was asked about, so these are the names most likely to come back.
+    BannedInput(
+        "ammonium_sulphate",
+        (
+            "سلفات النشادر", "سلفات نشادر", "سلفات الامونيوم", "سلفات امونيوم",
+            "ammonium sulphate", "ammonium sulfate", "ammoniumsulfat",
+        ),
+        "ammonium sulphate",
+    ),
+    BannedInput(
+        "potassium_nitrate",
+        ("نترات البوتاسيوم", "نترات بوتاسيوم", "potassium nitrate", "kaliumnitrat"),
+        "potassium nitrate",
+    ),
+    BannedInput(
+        "ammonium_phosphate",
+        (
+            "فوسفات الامونيوم", "فوسفات ثنائي الامونيوم", "فوسفات احادي الامونيوم",
+            "diammonium phosphate", "monoammonium phosphate", "ammonium phosphate",
+        ),
+        "ammonium phosphate (DAP / MAP)",
+    ),
+    BannedInput(
+        "pyrethroid",
+        (
+            "سايبرمثرين", "سيبرمثرين", "لامبدا سيهالوثرين", "لامدا سيهالوثرين", "دلتامثرين",
+            "cypermethrin", "lambda-cyhalothrin", "lambda cyhalothrin", "deltamethrin",
+        ),
+        "synthetic pyrethroid insecticide",
+    ),
+    BannedInput(
+        "organophosphate_carbamate",
+        (
+            "بروفينوفوس", "بروفنوفوس", "ميثوميل", "لانيت", "كاربوفيوران", "فيوردان",
+            "profenofos", "methomyl", "lannate", "carbofuran",
+        ),
+        "organophosphate / carbamate insecticide",
+    ),
+    BannedInput(
+        "neonicotinoid",
+        (
+            "اسيتامبريد", "أسيتامبريد", "ثياميثوكسام", "ثيامثوكسام", "اكتارا",
+            "acetamiprid", "thiamethoxam", "actara",
+        ),
+        "neonicotinoid insecticide",
+    ),
+    BannedInput(
+        "synthetic_fungicide",
+        (
+            "كلوروثالونيل", "كاربندازيم", "ميتالاكسيل", "ريدوميل", "توبسين",
+            "chlorothalonil", "carbendazim", "metalaxyl", "ridomil", "topsin",
+        ),
+        "synthetic fungicide",
+    ),
+    BannedInput(
+        "synthetic_herbicide",
+        ("باراكوات", "جراموكسون", "paraquat", "gramoxone", "atrazine", "اترازين"),
+        "synthetic herbicide",
+    ),
     BannedInput(
         "chemical_pesticide",
         (
