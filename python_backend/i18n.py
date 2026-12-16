@@ -201,27 +201,30 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     # Registration flow
     "reg_full_name": {
-        "ar": "تسجيل الجمعية. اكتب اسمك الثلاثي.",
+        "ar": (
+            "أهلاً بيك 🌿 يسعدنا تنضم للجمعية. هسألك كام سؤال سريع، "
+            "ولو حبيت توقف في أي وقت اكتب «إلغاء».\n\nالأول: اسمك إيه؟ اكتبه بالكامل."
+        ),
         "en": "Association registration. Please write your full name.",
         "de": "Anmeldung beim Verband. Bitte schreiben Sie Ihren vollständigen Namen.",
     },
     "reg_phone": {
-        "ar": "اكتب رقم الموبايل اللي بنتواصل بيه (11 رقم يبدأ بـ 01).",
+        "ar": "تشرفنا 🙏 إيه رقم الموبايل بتاعك؟ عشان الجمعية تتواصل معاك (11 رقم، يبدأ بـ 01).",
         "en": "Write the mobile number we can reach you on (11 digits starting with 01).",
         "de": "Schreiben Sie Ihre Handynummer (11 Ziffern, beginnend mit 01).",
     },
     "reg_governorate": {
-        "ar": "اكتب المحافظة.",
+        "ar": "تمام. إنت من أنهي محافظة؟ اكتب اسم المحافظة.",
         "en": "Write your governorate.",
         "de": "Schreiben Sie Ihr Gouvernement (Provinz).",
     },
     "reg_land_area_feddan": {
-        "ar": "مساحة الأرض بالفدان (اكتب رقم، مثلاً 5 أو 2.5).",
+        "ar": "أرضك مساحتها كام فدان تقريباً؟ اكتب رقم، زي 5 أو 2.5.",
         "en": "Land area in feddan (a number, e.g. 5 or 2.5).",
         "de": "Fläche in Feddan (eine Zahl, z. B. 5 oder 2,5).",
     },
     "reg_current_crops": {
-        "ar": "اكتب المحاصيل اللي بتزرعها دلوقتي.",
+        "ar": "آخر سؤال: بتزرع إيه دلوقتي؟",
         "en": "Write the crops you are growing now.",
         "de": "Schreiben Sie, welche Kulturen Sie derzeit anbauen.",
     },
@@ -253,7 +256,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "de": "Anmeldung gespeichert unter {registration_id}.\nDer Verband meldet sich unter der angegebenen Nummer.",
     },
     "reg_bad_phone": {
-        "ar": "الرقم مش واضح. اكتبه 11 رقم يبدأ بـ 01.",
+        "ar": "الرقم مش واضح 🙏 اكتبه تاني: 11 رقم، يبدأ بـ 01، زي 01012345678.",
         "en": "That number is not valid. Write 11 digits starting with 01.",
         "de": "Die Nummer ist ungültig. Bitte 11 Ziffern, beginnend mit 01.",
     },
@@ -275,7 +278,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "de": "Ich konnte Ihre Anmeldung gerade nicht speichern. Versuchen Sie es gleich noch einmal; wenn es weiter scheitert, wenden Sie sich an den Ingenieur des Verbands.",
     },
     "reg_bad_name": {
-        "ar": "اكتب الاسم بالكامل.",
+        "ar": "اكتب اسمك بالكامل لو سمحت.",
         "en": "Please write your full name.",
         "de": "Bitte schreiben Sie Ihren vollständigen Namen.",
     },
