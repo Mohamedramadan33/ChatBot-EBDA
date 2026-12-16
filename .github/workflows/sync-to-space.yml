@@ -1,0 +1,82 @@
+# Copies the files the Hugging Face Space runs on from main to the Space,
+# every time main changes. It only adds or updates files; it never deletes
+# anything on the Space and never force-pushes, so files that exist only on
+# the Space (and the Space's own settings and secrets) are left alone.
+#
+# Needs one repository secret: HF_TOKEN, a Hugging Face token with write
+# access to the Space. Without it the job skips itself.
+
+name: Sync to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app.py"
+      - "requirements.txt"
+      - "packages.txt"
+      - "README.md"
+      - "assets/**"
+      - "python_backend/**"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-to-space
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the token is set
+        id: token
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN is not set: nothing is synced."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.ok == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.token.outputs.ok == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Check no private data is in the code
+        if: steps.token.outputs.ok == 'true'
+        run: python python_backend/scripts/check_no_private_data.py
+
+      - name: Upload to the Space
+        if: steps.token.outputs.ok == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE_ID: mohamed-ramadan11/ebda-advisor
+        run: |
+          pip install --quiet "huggingface_hub>=0.25"
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          HfApi(token=os.environ["HF_TOKEN"]).upload_folder(
+              repo_id=os.environ["SPACE_ID"],
+              repo_type="space",
+              folder_path=".",
+              allow_patterns=[
+                  "app.py",
+                  "requirements.txt",
+                  "packages.txt",
+                  "README.md",
+                  "assets/*",
+                  "python_backend/**",
+              ],
+              ignore_patterns=["**/__pycache__/**", "**/*.pyc", ".local_store/**"],
+              commit_message=f"Sync from GitHub {os.environ['GITHUB_SHA'][:7]}",
+          )
+          print("Synced to the Space.")
+          PY
