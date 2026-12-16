@@ -56,5 +56,7 @@ def test_the_vanilla_question_never_gets_the_onion_pages(monkeypatch):
         )
     )
     answer = result["answer"]
-    assert "من معرفة عامة" in answer
+    # 16 Dec: no «من معرفة عامة» line any more; the answer is given, not refused.
+    assert "من معرفة عامة" not in answer
+    assert "معنديش معلومة" not in answer
     assert "السبعينى" not in answer and "سوھاج" not in answer

@@ -63,13 +63,24 @@ def _turn(monkeypatch, question, model_reply):
     )["answer"]
 
 
+def test_an_association_question_the_files_do_not_hold_is_never_invented(monkeypatch):
+    # 16 Dec: «ممكن اسئل عن الجمعية» got a general answer that invented a founding year and
+    # a member count. The model is not asked at all; the fixed reply invites the question.
+    invented = "الجمعية اتأسست سنة ألف وتسعمائة وأربعة وتسعين وفيها خمسمائة مزارع."
+    answer = _turn(monkeypatch, "ممكن اسئل عن الجمعية", invented)
+    assert invented not in answer
+    assert "اسأل براحتك عن الجمعية" in answer
+    assert "من معرفة عامة" not in answer
+
+
 def test_a_farming_question_the_files_do_not_hold_is_answered_and_marked(monkeypatch):
     answer = _turn(
         monkeypatch,
         "إزاي أزرع الفانيلا في الصعيد؟",
         "الفانيلا نبات متسلق محتاج ظل جزئي ورطوبة عالية وتربة خفيفة جيدة الصرف.",
     )
-    assert "من معرفة عامة" in answer
+    # 16 Dec: the general answer no longer opens with a «من معرفة عامة» line.
+    assert "من معرفة عامة" not in answer
     assert "الفانيلا" in answer
     assert "معنديش معلومة" not in answer
 

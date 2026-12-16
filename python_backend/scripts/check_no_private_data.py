@@ -74,7 +74,7 @@ SELF_TESTS = {"test_no_private_data.py"}
 EXEMPTIONS: tuple[dict[str, object], ...] = (
     {
         "path": "python_backend/main.py",
-        "line": 918,
+        "line": 944,
         "snippet": "(جنيه|جنية|ريال|دولار",
         "reason": "regex that recognises a question about a price; it holds no figure",
     },

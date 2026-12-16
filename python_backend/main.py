@@ -89,7 +89,7 @@ from .persona import (
 from .rag_pipeline import asks_for_video, AgronomyRAGPipeline
 from .scope import blocked, clearly_outside, in_scope
 from .registration import RegistrationStore
-from .router import asks_about_joining, menu_text, route_message, thanks_text
+from .router import asks_about_joining, mentions_association, menu_text, route_message, thanks_text
 from .session_store import SessionAndFeedbackStore
 from . import tts
 from .suggestions import (
@@ -504,6 +504,32 @@ OFF_TOPIC_REPLY = {
         "des Ägyptischen Biodynamischen Verbands, mein Gebiet ist der ökologische Anbau: Ihre "
         "Kultur, Ihr Boden, Bewässerung, organische Düngung und biologischer Pflanzenschutz.\n\n"
         "Erzählen Sie mir, was Sie anbauen oder was auf Ihrem Feld los ist."
+    ),
+}
+
+# A question about the association that its files do not answer. The model never answers
+# this from general knowledge: on 16 Dec it invented a founding year, a member count and
+# certifications for «ممكن اسئل عن الجمعية». Facts about the association come from its files
+# or from a person, never from a guess.
+ASSOCIATION_REPLY = {
+    "ar": (
+        "🌿 أكيد، اسأل براحتك عن الجمعية المصرية للزراعة الحيوية.\n"
+        "أقدر أكلمك عن التسجيل في الجمعية وتحويل مزرعتك للزراعة الحيوية، والتدريب والاستشارات، "
+        "وشهادة ديميتر واقتصاد المحبة.\n\n"
+        "قولي عايز تعرف إيه بالظبط، ولو حابب تنضم اكتب «تسجيل في الجمعية»."
+    ),
+    "en": (
+        "🌿 Of course, ask me anything about the Egyptian Biodynamic Association.\n"
+        "I can tell you about joining the association and converting your farm to biodynamic "
+        "farming, training and advice, and the Demeter and Economy of Love certification.\n\n"
+        "Tell me what you would like to know, or write «register» if you want to join."
+    ),
+    "de": (
+        "🌿 Gern, fragen Sie mich alles über den Ägyptischen Biodynamischen Verband.\n"
+        "Ich kann Ihnen von der Mitgliedschaft und der Umstellung Ihres Betriebs auf "
+        "biodynamischen Anbau erzählen, von Schulungen und Beratung und von der Demeter- und "
+        "Economy-of-Love-Zertifizierung.\n\n"
+        "Sagen Sie mir, was Sie wissen möchten, oder schreiben Sie «Anmeldung», um beizutreten."
     ),
 }
 
@@ -1359,6 +1385,14 @@ async def run_advisor_turn(
     general_allowed = has_image or in_scope(scope_text) or (remembered_farming and not outside)
     # Not farming and not about the association: a friendly word back, not a handoff.
     off_topic = False
+    # A question about the association itself is answered from its files or not at all:
+    # the model is never asked to describe the association from general knowledge.
+    # A farming question that names the association («الجمعية بتنصح بإيه للمن على الطماطم؟»)
+    # names a crop too, and stays a farming question.
+    about_association = (
+        mentions_association(text) and not has_image and not rag_pipeline.detect_crops(text)
+    )
+    association_reply = False
     # The files cover the question when the pages retrieved are about what was asked:
     # nothing retrieved, or a named crop none of the pages mention, is a question they do
     # not cover, and it takes the general-knowledge step instead of a neighbour's text.
@@ -1384,6 +1418,8 @@ async def run_advisor_turn(
             language=language,
             grounded=False,
         )
+    elif about_association and not files_cover:
+        association_reply = True
     elif not files_cover:
         # Nothing in the files answers this. Inside the farming scope Gemini answers from
         # organic general knowledge, as the association's advisor and marked as such. A
@@ -1411,17 +1447,24 @@ async def run_advisor_turn(
         # The files answered nothing and the model said so itself: the same general step,
         # and the same rule when it cannot be given safely. Keeping the hedged files answer
         # here would answer one door differently from the other.
-        general = (
-            await _general_answer(query, language, image_parts, history) if general_allowed else None
-        )
-        if general is not None:
-            raw_answer = general
-            general_used = True
+        if about_association:
+            association_reply = True
         else:
-            no_answer = True
+            general = (
+                await _general_answer(query, language, image_parts, history)
+                if general_allowed
+                else None
+            )
+            if general is not None:
+                raw_answer = general
+                general_used = True
+            else:
+                no_answer = True
 
     if off_topic:
         raw_answer = OFF_TOPIC_REPLY.get(language, OFF_TOPIC_REPLY["ar"])
+    if association_reply:
+        raw_answer = ASSOCIATION_REPLY.get(language, ASSOCIATION_REPLY["ar"])
 
     if no_answer:
         named = rag_pipeline.detect_crops(search_text or text) or []
@@ -1524,14 +1567,13 @@ async def run_advisor_turn(
         # A general-knowledge answer is still an answer: no closing line unless the model
         # itself asked for a person.
         # The off-topic reply is not a gap either: it is the advisor saying what it is for.
-        grounded=True if (general_used or off_topic) else finalized["has_evidence"],
+        grounded=True if (general_used or off_topic or association_reply) else finalized["has_evidence"],
         escalated=escalated,
     )
-    if general_used:
-        # A general-knowledge answer says so in its first line, before any advice.
-        answer_text = (
-            f"{GENERAL_KNOWLEDGE_MARKER.get(language, GENERAL_KNOWLEDGE_MARKER['ar'])}\n\n{answer_text}"
-        )
+    # 16 Dec: the line «الإجابة دي من معرفة عامة، مش من ملفات الجمعية» that opened every
+    # general answer is gone at the association's request. The answer is still marked
+    # internally (has_evidence is False), and the general prompt still forbids figures,
+    # synthetic inputs and any claim that the association's files said it.
     if no_answer:
         # A reply with nothing behind it ends with a way to reach a person: the closing line
         # carries the number, the link opens the chat. The link goes on last, untouched by
