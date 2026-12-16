@@ -52,6 +52,13 @@ PRIVATE_CONTENT_PATTERNS = (
     (re.compile(r"(?i)sekem"), "a supplier name (SEKEM)"),
     (re.compile(r"سيكم"), "a supplier name (سيكم)"),
     (re.compile(r"صخر فوسفات"), "an input product (صخر فوسفات)"),
+    # 16 Dec: the doses and rates the earlier patterns missed in flow_engine.py: cards of
+    # Trichogramma per feddan, neem per litre, compost tea per feddan, a price premium.
+    (
+        re.compile(r"\d\s*(كارت|لتر|سم|جم|كجم|مل)\s*/\s*(فدان|لتر)"),
+        "a dose or a rate per feddan or per litre",
+    ),
+    (re.compile(r"\+\s*\d+\s*%"), "a price premium (+N%)"),
 )
 
 # This file names the markers it looks for, so it cannot be scanned for them, and neither
@@ -67,13 +74,13 @@ SELF_TESTS = {"test_no_private_data.py"}
 EXEMPTIONS: tuple[dict[str, object], ...] = (
     {
         "path": "python_backend/main.py",
-        "line": 699,
+        "line": 918,
         "snippet": "(جنيه|جنية|ريال|دولار",
         "reason": "regex that recognises a question about a price; it holds no figure",
     },
     {
         "path": "python_backend/rag_pipeline.py",
-        "line": 798,
+        "line": 911,
         "snippet": 'cost_terms = ("جنيه", "ج.م"',
         "reason": "the words that route a question to the cost material; no figure",
     },
