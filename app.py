@@ -418,6 +418,13 @@ async def respond(message: str, history: list, session_id: str):
         yield list(history), ""
         return
     answer = (turn.get("answer") or "").strip()
+    # The core knows the reply's language; the guess from the message does not when the
+    # message has no letters. «0101111» in the middle of an Arabic registration was read as
+    # English and every Arabic word of the reply was stripped (16 Dec).
+    if turn.get("language") in TEXT:
+        lang = turn["language"]
+    # A registration step is a form, not an answer: no «listen» and no «wrong answer» under it.
+    is_form_step = turn.get("route") == "registration"
 
     # the core appends its demo label in Arabic whatever the answer's language, and the
     # model sometimes echoes it too: drop every copy and append the right one
@@ -439,9 +446,10 @@ async def respond(message: str, history: list, session_id: str):
     suggestions = build_suggestions(
         turn.get("retrieved") or [], language=lang, rag=rag_pipeline, limit=3
     )
+    actions = "" if is_form_step else actions_html(text, answer, lang)
     history[-1] = {
         "role": "assistant",
-        "content": answer + actions_html(text, answer, lang) + suggestions_html(suggestions, lang),
+        "content": answer + actions + suggestions_html(suggestions, lang),
     }
     yield list(history), ""
 
