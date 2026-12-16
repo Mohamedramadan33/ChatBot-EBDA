@@ -57,11 +57,14 @@ def test_a_no_answer_turn_ends_with_the_whatsapp_button(monkeypatch):
     monkeypatch.setenv("HANDOFF_WHATSAPP_NUMBER", "201280960113")
     monkeypatch.setenv("ENGINEER_PHONE", "01280960113")
     monkeypatch.setattr(engine.rag_pipeline, "retrieve", lambda *a, **k: [])
+    # 16 Dec: a question outside farming now gets the friendly redirect, so the no-answer
+    # case is a farming question the model cannot answer either.
+    monkeypatch.setattr(engine, "_generate_answer", lambda *a, **k: "")
 
     result = asyncio.run(
         engine.run_advisor_turn(
             session_id="session-no-answer",
-            user_message="إزاي أظبط مكواة البخار؟",
+            user_message="إزاي أزرع الفانيلا في الصعيد؟",
             channel="gradio",
             external_user_id="web-visitor",
         )
