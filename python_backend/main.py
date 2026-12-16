@@ -192,12 +192,17 @@ def _turn_language(session_id: str, text: str) -> str:
 
 ABOUT_ASSOCIATION_INSTRUCTION = (
     "\n\n[تعليمات خاصة]: المزارع بيسأل عن الجمعية نفسها أو عن الانضمام ليها. "
-    "عرّف بالجمعية من السجلات أعلاه في 4 إلى 5 نقاط: هي مين واتأسست امتى، "
+    "جاوب سؤاله هو بالظبط من السجلات أعلاه بس. لو سؤاله عام (الجمعية إيه؟ مين إنتم؟)، "
+    "عرّف بالجمعية في 4 إلى 5 نقاط: هي مين واتأسست امتى، "
     "خدماتها للمزارعين (تسجيل المزارع والتحويل للزراعة الحيوية، التدريب، الاستشارات، "
     "شهادة ديميتر واقتصاد المحبة)، والشراكة الألمانية المصرية. "
     "لو سأل عن الانضمام، قول إن أول خطوة هي التسجيل هنا في المحادثة. "
     "ما تضيفش أي معلومة مش موجودة في السجلات (عناوين، تليفونات، رسوم)."
 )
+
+# Added to a question about the association when it is searched again: the words the pages
+# that describe the association are written in.
+ASSOCIATION_SEARCH_TERMS = "الجمعية المصرية للزراعة الحيوية EBDA تأسست أهداف خدمات المزارعين ديميتر"
 
 
 def _translate_query_to_arabic(text: str) -> str:
@@ -1155,6 +1160,10 @@ async def run_advisor_turn(
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "farm_context": session["farm_context"],
             "registration_done": step_result.get("done", False),
+            # The page reads the reply's language from here. A phone number or an area has
+            # no letters, and guessing from it read «0101111» as English and stripped every
+            # Arabic word from the reply, leaving «. 11 01.» (16 Dec).
+            "language": language,
         }
 
     # 2. Explicit navigation / registration start. Everything else goes to retrieval.
@@ -1207,6 +1216,7 @@ async def run_advisor_turn(
             "has_evidence": False,
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "farm_context": session["farm_context"],
+            "language": language,
         }
 
     # 3. The guided flow answers the choices it was given - a menu tap, a crop name, a
@@ -1327,6 +1337,22 @@ async def run_advisor_turn(
         retrieved = await asyncio.to_thread(
             rag_pipeline.retrieve, _scoped(search_text or query), top_k=settings.rag_top_k
         )
+    # A question about the association itself («ايه هيا الجمعية؟») shares few words with the
+    # pages that describe it, so it found nothing and got the fixed invitation twice in a row
+    # (16 Dec). It is searched again with the association's own name, and the pages that
+    # describe the association answer it.
+    asks_association = (
+        bool(text) and not has_image and mentions_association(search_text or text)
+        and not rag_pipeline.detect_crops(search_text or text)
+    )
+    if asks_association:
+        association_hits = await asyncio.to_thread(
+            rag_pipeline.retrieve,
+            f"{search_text or text} {ASSOCIATION_SEARCH_TERMS}",
+            top_k=settings.rag_top_k,
+        )
+        if association_hits:
+            retrieved = association_hits
     # The subject the farmer named is decisive: when the crop has nothing on that subject,
     # the answer says so instead of answering from a different subject.
     asked_axes = detect_axes(search_text or text or "")
@@ -1349,6 +1375,8 @@ async def run_advisor_turn(
         channel=channel,
         language=language,
     )
+    if asks_association and retrieved:
+        prompt += ABOUT_ASSOCIATION_INSTRUCTION
 
     no_answer = False
     general_used = False
@@ -1389,9 +1417,7 @@ async def run_advisor_turn(
     # the model is never asked to describe the association from general knowledge.
     # A farming question that names the association («الجمعية بتنصح بإيه للمن على الطماطم؟»)
     # names a crop too, and stays a farming question.
-    about_association = (
-        mentions_association(text) and not has_image and not rag_pipeline.detect_crops(text)
-    )
+    about_association = asks_association
     association_reply = False
     # The files cover the question when the pages retrieved are about what was asked:
     # nothing retrieved, or a named crop none of the pages mention, is a question they do
