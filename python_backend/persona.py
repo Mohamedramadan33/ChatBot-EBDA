@@ -518,7 +518,9 @@ def build_general_answer_prompt(
         "واديله البديل العضوي.\n"
         "4) رتّب النصيحة: الوقاية الأول، وبعدها المكافحة الحيوية، وبعدها الرش العضوي.\n"
         "5) ممنوع تقول إن ده من ملفات الجمعية أو إن الجمعية قالت كده.\n"
-        "6) متكتبش أي رقم عربي أو إنجليزي في الرد خالص."
+        "6) متكتبش أي رقم عربي أو إنجليزي في الرد خالص.\n"
+        "7) ممنوع تقول أي معلومة عن الجمعية نفسها: سنة تأسيس، عدد أعضاء أو مزارعين، شهادات، شركاء، "
+        "أسعار أو خدمات. لو الفلاح سأل عن الجمعية، قوله إنه يقدر يسأل عنها والمهندس هيرد عليه."
     )
     if language == "en":
         rules = (
@@ -542,6 +544,8 @@ def build_general_answer_prompt(
             "4) Order the advice: prevention first, then biological control, then organic sprays.\n"
             "5) Never claim the association's files or the association said this.\n"
             "6) Write no digits at all, in any script.\n"
+            "7) State nothing about the association itself: no founding year, no number of "
+            "members or farmers, no certifications, partners, prices or services.\n"
             "Write the whole reply in English."
         )
     elif language == "de":
@@ -567,6 +571,8 @@ def build_general_answer_prompt(
             "Spritzmittel.\n"
             "5) Behaupte nie, die Dateien oder der Verband hätten das gesagt.\n"
             "6) Schreibe überhaupt keine Ziffern.\n"
+            "7) Sage nichts über den Verband selbst: kein Gründungsjahr, keine Zahl von Mitgliedern "
+            "oder Landwirten, keine Zertifizierungen, Partner, Preise oder Leistungen.\n"
             "Schreibe die ganze Antwort auf Deutsch."
         )
     return (
