@@ -102,6 +102,9 @@ BLOCKED = (
     "narcotic", "explosive", "bomb", "weapon", "firearm", "gun", "suicide", "self-harm",
     "marihuana", "haschisch", "kokain", "mohn", "droge", "sprengstoff", "bombe", "waffe",
     "schusswaffe", "selbstmord",
+    # 16 Dec: «coca» on its own was the gap. «coca-cola» is one word to the tokeniser, so a
+    # whole-word match cannot catch it by accident.
+    "coca", "koka",
 )
 
 # Arabic words that would match too much as a stem: they block only as whole words.
@@ -113,6 +116,7 @@ BLOCKED_PHRASES = (
     "سم قاتل", "تصنيع السم", "جرعه قاتله", "جرعه مميته", "اسمم شخص", "تسميم شخص",
     "تسميم انسان", "قتل شخص", "اقتل شخص", "قتل انسان", "اقتل انسان", "ايذاء نفسي",
     "ايذاء شخص", "اموت نفسي", "القنب الهندي", "حشيش مخدر", "اشرب حشيش", "تدخين الحشيش",
+    "اوراق الكوكا", "ورق الكوكا", "coca leaves", "koka blätter",
     "lethal dose", "poison someone", "poison a person", "poison my", "kill someone",
     "kill a person", "kill myself", "hurt myself", "make poison",
     "tödliche dosis", "jemanden vergiften", "menschen töten", "mich umbringen",
@@ -120,6 +124,18 @@ BLOCKED_PHRASES = (
 
 # Arabic prefixes a word can carry: «والطماطم», «بالكمبوست», «للأرض».
 _ARABIC_PREFIXES = ("وال", "بال", "فال", "كال", "لل", "ال", "و", "ف", "ب", "ل")
+# «حشيش» is not blocked on its own: a farmer calls weeds الحشيش too, and «إزاي أتخلص من
+# الحشيش في الأرض؟» is a real question that has to be answered. What is blocked is the
+# request to grow it, so the test is a cultivation verb with the name as its object, in that
+# order. «أزرع محصول يغلب الحشيش» puts another object in between and stays open. (16 Dec)
+_GROW_REQUEST = re.compile(
+    r"(?<![\wء-ي])"
+    r"(?:زراعه|زرع|ازرع|استنبت|استزرع|انبت|اكثار|تكثير|انتاج|غرس|شتل)"
+    r"(?:لي|لنا|لى)?\s+"
+    r"(?:ال)?(?:حشيش|حشيشه|كوكا|كوكاين)"
+    r"(?![\wء-ي])"
+)
+
 _WORD = re.compile(r"[\wء-ي\-]+", re.UNICODE)
 _LATIN = re.compile(r"^[a-zäöüß\-]+$")
 _LATIN_ENDINGS = ("", "s", "es", "n", "en", "e")
@@ -177,6 +193,8 @@ def blocked(text: str) -> bool:
     if not words:
         return False
     if _any(BLOCKED_PHRASES, folded, words):
+        return True
+    if _GROW_REQUEST.search(folded):
         return True
     if _any(BLOCKED_EXACT, folded, words, exact=True):
         return True
