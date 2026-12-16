@@ -96,7 +96,8 @@ def test_the_same_question_gets_the_same_answer_from_both_doors(monkeypatch, doo
     api = _ask_the_api(client, "parity-api-answer")
 
     assert page == api
-    assert "من معرفة عامة" in page and "من معرفة عامة" in api
+    # 16 Dec: no «من معرفة عامة» line any more, on either door.
+    assert "من معرفة عامة" not in page and "من معرفة عامة" not in api
     assert "معنديش معلومة" not in page and "معنديش معلومة" not in api
     assert GENERAL in page
 
