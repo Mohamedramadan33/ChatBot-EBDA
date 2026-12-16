@@ -18,7 +18,10 @@ def test_full_registration_flow_persists_in_sqlite(tmp_path):
 
     assert "اسمك" in store.start("s1", channel="whatsapp", external_user_id="2010")["reply"]
     assert "رقم الموبايل" in store.step("s1", "محمد أحمد علي")["reply"]
-    assert "الرقم مش واضح" in store.step("s1", "123")["reply"]
+    bad_phone = store.step("s1", "123")["reply"]
+    assert "الرقم مش واضح" in bad_phone
+    # 16 Dec: the reply to a short number keeps its words, and shows a full example.
+    assert "يبدأ بـ 01" in bad_phone and "01012345678" in bad_phone
     assert "المحافظة" in store.step("s1", "01012345678")["reply"]
     assert "مساحة" in store.step("s1", "الجيزة")["reply"]
     assert "محاصيل" in store.step("s1", "5")["reply"]
